@@ -6,6 +6,7 @@ import itertools
 from datetime import datetime, timezone
 from typing import Any
 
+from app.cli.export import build_export_payload, export_from_inventory, merge_exports
 from app.models import ChangeContext
 from app.parsers.config_file import PANORAMA_RULEBASES, ParsedConfig
 from app.parsers.network import NETWORK_BUCKETS
@@ -158,6 +159,80 @@ class FileConfigSession:
         inventory["source"] = self.source
         inventory["templates"] = list(self.config.templates)
         return inventory
+
+    def export_set(
+        self,
+        *,
+        scope: str = "context",
+        vsys: str | None = None,
+        location: str = "local",
+        device_group: str | None = None,
+        rulebase: str = "rulebase",
+        template: str | None = None,
+    ) -> dict[str, Any]:
+        selected = self._resolve_template(template)
+        parts: list[tuple[list[str], list[str]]] = []
+        if self.kind == "panorama":
+            if scope == "full":
+                targets: list[tuple[str, str | None]] = [
+                    ("shared", None),
+                    *[("device-group", name) for name in self.config.device_groups],
+                ]
+            else:
+                context = self.resolve_context(vsys, location, device_group, rulebase)
+                targets = [(context.location, context.device_group)]
+            include_network = True
+            for loc, group in targets:
+                pre = self.fetch_inventory(
+                    location=loc, device_group=group, rulebase="pre-rulebase", template=selected
+                )
+                post = self.fetch_inventory(
+                    location=loc, device_group=group, rulebase="post-rulebase", template=selected
+                )
+                parts.append(
+                    export_from_inventory(
+                        pre,
+                        kind="panorama",
+                        location=loc,
+                        device_group=group,
+                        template=selected,
+                        include_network=include_network,
+                        extra_rule_inventories=[("pre-rulebase", pre), ("post-rulebase", post)],
+                    )
+                )
+                include_network = False
+        else:
+            names = list(self.config.vsys) if scope == "full" else None
+            if names is None:
+                context = self.resolve_context(vsys, location, device_group, rulebase)
+                names = [context.vsys or "vsys1"]
+            include_network = True
+            for name in names:
+                inventory = self.fetch_inventory(vsys=name)
+                parts.append(
+                    export_from_inventory(
+                        inventory,
+                        kind="firewall",
+                        vsys=name,
+                        multi_vsys=self.config.multi_vsys,
+                        include_network=include_network,
+                    )
+                )
+                include_network = False
+        commands, warnings = merge_exports(parts)
+        warnings.insert(
+            0,
+            "Modo fichero: el export se regenera a partir del inventario parseado. Los secretos no se incluyen.",
+        )
+        return build_export_payload(
+            commands=commands,
+            warnings=warnings,
+            scope=scope,
+            source="file",
+            method="inventory",
+            kind=self.kind,
+            system=self.config.system,
+        )
 
     def _resolve_template(self, template: str | None) -> str | None:
         if self.kind != "panorama":

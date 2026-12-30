@@ -2,7 +2,8 @@ from __future__ import annotations
 
 from typing import Any
 
-from app.parsers.set_config import parse_set_config
+from app.cli.export import build_export_payload, export_from_inventory, export_from_show, merge_exports
+from app.parsers.set_config import parse_set_config, require_system_identity
 
 
 FIREWALL_RUNNING = """
@@ -228,6 +229,10 @@ class MockPanosSession:
             }
             self.vsys = ["vsys1"]
             self.running = FIREWALL_RUNNING
+        require_system_identity(
+            "\n".join(f"{key}: {value}" for key, value in self.system_info.items()),
+            self.system_info,
+        )
         self.candidate = self.running
         return self.summary()
 
@@ -280,6 +285,121 @@ class MockPanosSession:
         inventory["kind"] = self.kind
         inventory["templates"] = list(self.templates)
         return inventory
+
+    def export_set(
+        self,
+        *,
+        scope: str = "context",
+        vsys: str | None = None,
+        location: str = "local",
+        device_group: str | None = None,
+        rulebase: str = "rulebase",
+        template: str | None = None,
+    ) -> dict[str, Any]:
+        self._ensure()
+        selected = None
+        if self.kind == "panorama":
+            if template:
+                if template not in self.templates:
+                    raise RuntimeError("Ese template no existe en Panorama")
+                selected = template
+            elif self.templates:
+                selected = self.templates[0]
+        raw = self._raw_for_export(scope, location, device_group, selected)
+        commands, warnings = export_from_show(raw)
+        method = "show"
+        if not commands:
+            method = "inventory"
+            commands, warnings = self._export_from_inventories(
+                scope, vsys, location, device_group, rulebase, selected
+            )
+        return build_export_payload(
+            commands=commands,
+            warnings=warnings,
+            scope=scope,
+            source="ssh",
+            method=method,
+            kind=self.kind,
+            system=self.system_info,
+        )
+
+    def _raw_for_export(
+        self,
+        scope: str,
+        location: str,
+        device_group: str | None,
+        template: str | None,
+    ) -> str:
+        lines: list[str] = []
+        for raw in self.candidate.splitlines():
+            stripped = raw.strip()
+            if not stripped.startswith("set "):
+                continue
+            if self.kind != "panorama":
+                lines.append(stripped)
+                continue
+            if scope == "full":
+                if stripped.startswith("set shared ") or stripped.startswith("set device-group "):
+                    lines.append(stripped)
+                elif template and stripped.startswith(f"set template {template} "):
+                    lines.append(stripped)
+                continue
+            if location in {"shared", "local"} and not device_group and stripped.startswith("set shared "):
+                lines.append(stripped)
+            elif location == "device-group" and device_group and f"device-group {device_group} " in stripped:
+                lines.append(stripped)
+            elif template and stripped.startswith(f"set template {template} "):
+                lines.append(stripped)
+        return "\n".join(lines)
+
+    def _export_from_inventories(
+        self,
+        scope: str,
+        vsys: str | None,
+        location: str,
+        device_group: str | None,
+        rulebase: str,
+        template: str | None,
+    ) -> tuple[list[str], list[str]]:
+        parts: list[tuple[list[str], list[str]]] = []
+        if self.kind == "panorama":
+            if scope == "full":
+                targets = [("shared", None), *[("device-group", name) for name in self.device_groups]]
+            elif location == "device-group" and device_group:
+                targets = [("device-group", device_group)]
+            else:
+                targets = [("shared", None)]
+            include_network = True
+            for loc, group in targets:
+                pre = self.fetch_inventory(
+                    location=loc, device_group=group, rulebase="pre-rulebase", template=template
+                )
+                post = self.fetch_inventory(
+                    location=loc, device_group=group, rulebase="post-rulebase", template=template
+                )
+                parts.append(
+                    export_from_inventory(
+                        pre,
+                        kind="panorama",
+                        location=loc,
+                        device_group=group,
+                        template=template,
+                        include_network=include_network,
+                        extra_rule_inventories=[("pre-rulebase", pre), ("post-rulebase", post)],
+                    )
+                )
+                include_network = False
+        else:
+            inventory = self.fetch_inventory(vsys=vsys, template=template)
+            parts.append(
+                export_from_inventory(
+                    inventory,
+                    kind="firewall",
+                    vsys=vsys or "vsys1",
+                    multi_vsys=len(self.vsys) > 1,
+                )
+            )
+        return merge_exports(parts)
 
     def apply_commands(self, commands: list[str]) -> str:
         self._ensure()

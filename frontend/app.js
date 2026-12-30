@@ -4,6 +4,7 @@ const state = {
   session: { connected: false },
   inventory: null,
   job: null,
+  exportData: null,
   view: "connections",
   inventoryRequest: 0,
 };
@@ -136,13 +137,47 @@ function renderUploadSummary() {
   `;
 }
 
+function deviceIdentity(session) {
+  const sys = session.system || {};
+  return [
+    sys.hostname,
+    sys.model,
+    sys.serial ? `serial ${sys.serial}` : "",
+    sys["sw-version"] ? `PAN-OS ${sys["sw-version"]}` : "",
+  ].filter(Boolean).join(" · ");
+}
+
+function isMockSession() {
+  return Boolean(state.session.connected && state.session.mock);
+}
+
+function renderConnectionBanners() {
+  const mock = isMockSession() || Boolean(state.health && state.health.mock_ssh && !isFileMode() && state.session.connected);
+  $("mock-banner").classList.toggle("hidden", !isMockSession());
+  $("connect-mock-warning").classList.toggle("hidden", !isMockSession());
+  const info = $("connect-device-info");
+  if (state.session.connected && !isFileMode()) {
+    info.textContent = deviceIdentity(state.session);
+    info.classList.toggle("hidden", !info.textContent);
+  } else {
+    info.textContent = "";
+    info.classList.add("hidden");
+  }
+  if (state.health) {
+    $("mode-pill").textContent = isFileMode()
+      ? "Modo fichero · solo lectura"
+      : (state.health.mock_ssh || isMockSession())
+        ? "Modo simulado"
+        : "SSH real";
+  }
+  void mock;
+}
+
 function setSessionLabel() {
   const fileMode = isFileMode();
   $("disconnect-btn").textContent = fileMode ? "Cerrar fichero" : "Desconectar";
   $("refresh-inventory").textContent = fileMode ? "Cargar contexto" : "Leer del equipo";
-  if (state.health) {
-    $("mode-pill").textContent = fileMode ? "Modo fichero · solo lectura" : state.health.mock_ssh ? "Modo mock" : "SSH real";
-  }
+  renderConnectionBanners();
   updateSubtitle();
   renderUploadSummary();
   if (!state.session.connected) {
@@ -154,15 +189,22 @@ function setSessionLabel() {
     $("session-label").textContent = [state.session.filename, state.session.kind, sys.hostname].filter(Boolean).join(" · ");
     return;
   }
-  $("session-label").textContent = `${state.session.device_name || state.session.host} · ${state.session.kind} · ${sys.hostname || ""}`;
+  $("session-label").textContent = deviceIdentity(state.session) || `${state.session.device_name || state.session.host} · ${state.session.kind}`;
 }
 
 function resetWorkspace() {
   state.inventoryRequest += 1;
   state.inventory = null;
   state.job = null;
+  state.exportData = null;
   $("inventory-search").value = "";
   $("system-box").textContent = EMPTY_INVENTORY;
+  $("system-box").classList.remove("error");
+  $("inventory-error").classList.add("hidden");
+  $("inventory-error").textContent = "";
+  $("export-panel").classList.add("hidden");
+  $("export-preview").textContent = "";
+  $("export-warnings").innerHTML = "";
   [
     "table-addresses", "table-services", "table-security", "table-nat",
     "table-zones", "table-interfaces", "table-virtual-routers", "table-static-routes",
@@ -629,7 +671,7 @@ async function loadHistory() {
 
 async function boot() {
   state.health = await api("/api/health");
-  $("mode-pill").textContent = state.health.mock_ssh ? "Modo mock" : "SSH real";
+  $("mode-pill").textContent = state.health.mock_ssh ? "Modo simulado" : "SSH real";
   if (state.health.max_upload_bytes) {
     $("upload-limit").textContent = `Máximo ${Math.round(state.health.max_upload_bytes / 1048576)} MB.`;
   }
@@ -715,11 +757,13 @@ $("connect-btn").addEventListener("click", async () => {
     resetWorkspace();
     setUploadStatus("");
     $("ssh-password").value = "";
-    $("connect-status").textContent = `Conectado a ${state.session.system.hostname || state.session.host}`;
+    $("connect-status").textContent = `Conectado a ${deviceIdentity(state.session) || state.session.host}`;
     setSessionLabel();
     fillContextSelects();
   } catch (error) {
     $("connect-status").textContent = error.message;
+    $("connect-device-info").classList.add("hidden");
+    $("connect-mock-warning").classList.add("hidden");
   }
 });
 
@@ -730,6 +774,9 @@ $("disconnect-btn").addEventListener("click", async () => {
   resetWorkspace();
   setUploadStatus("");
   $("connect-status").textContent = "";
+  $("connect-device-info").classList.add("hidden");
+  $("connect-mock-warning").classList.add("hidden");
+  $("mock-banner").classList.add("hidden");
   setSessionLabel();
   fillContextSelects();
 });
@@ -819,13 +866,96 @@ async function loadInventory() {
     const inventory = await api(`/api/inventory?${params.toString()}`);
     if (request !== state.inventoryRequest) return;
     state.inventory = inventory;
+    $("inventory-error").classList.add("hidden");
+    $("inventory-error").textContent = "";
+    $("system-box").classList.remove("error");
     renderInventory();
   } catch (error) {
-    if (request === state.inventoryRequest) $("system-box").textContent = error.message;
+    if (request !== state.inventoryRequest) return;
+    state.inventory = null;
+    $("inventory-error").textContent = error.message;
+    $("inventory-error").classList.remove("hidden");
+    $("system-box").textContent = error.message;
+    $("system-box").classList.add("error");
+  }
+}
+
+function exportQuery() {
+  const context = currentContext();
+  const params = new URLSearchParams({
+    scope: $("export-scope").value || "context",
+    location: context.location,
+    rulebase: context.rulebase,
+  });
+  if (context.vsys) params.set("vsys", context.vsys);
+  if (context.device_group) params.set("device_group", context.device_group);
+  if (context.template) params.set("template", context.template);
+  return params;
+}
+
+function renderExport() {
+  const data = state.exportData;
+  if (!data) {
+    $("export-panel").classList.add("hidden");
+    return;
+  }
+  $("export-panel").classList.remove("hidden");
+  $("export-preview").textContent = data.text || (data.commands || []).join("\n");
+  $("copy-export").textContent = "Copiar";
+  $("export-warnings").innerHTML = (data.warnings || [])
+    .map((item) => `<p class="warning">${esc(item)}</p>`)
+    .join("") || `<p class="ok">Sin avisos.</p>`;
+}
+
+async function exportSet() {
+  if (!state.session.connected) {
+    $("inventory-error").textContent = "Conecta un equipo o sube un fichero para exportar.";
+    $("inventory-error").classList.remove("hidden");
+    return;
+  }
+  $("export-set-btn").disabled = true;
+  try {
+    state.exportData = await api(`/api/export/set?${exportQuery().toString()}`);
+    renderExport();
+  } catch (error) {
+    state.exportData = null;
+    $("export-panel").classList.add("hidden");
+    $("inventory-error").textContent = error.message;
+    $("inventory-error").classList.remove("hidden");
+  } finally {
+    $("export-set-btn").disabled = false;
   }
 }
 
 $("refresh-inventory").addEventListener("click", loadInventory);
+$("export-set-btn").addEventListener("click", exportSet);
+
+$("copy-export").addEventListener("click", async () => {
+  const text = $("export-preview").textContent;
+  try {
+    await navigator.clipboard.writeText(text);
+    $("copy-export").textContent = "Copiado";
+  } catch {
+    const range = document.createRange();
+    range.selectNodeContents($("export-preview"));
+    const selection = window.getSelection();
+    selection.removeAllRanges();
+    selection.addRange(range);
+    $("copy-export").textContent = document.execCommand("copy") ? "Copiado" : "Seleccionado: pulsa Ctrl+C";
+  }
+});
+
+$("download-export").addEventListener("click", () => {
+  const text = $("export-preview").textContent;
+  const name = (state.exportData && state.exportData.filename) || "export-set.txt";
+  const blob = new Blob([text], { type: "text/plain;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = name;
+  link.click();
+  URL.revokeObjectURL(url);
+});
 ["inventory-context", "inventory-rulebase", "inventory-template"].forEach((id) => {
   $(id).addEventListener("change", () => {
     if (isFileMode()) loadInventory();

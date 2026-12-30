@@ -40,6 +40,28 @@ def parse_system_info(output: str) -> dict[str, str]:
     return info
 
 
+def require_system_identity(output: str, system_info: dict[str, str] | None = None) -> dict[str, str]:
+    """Fail the SSH session when the device did not identify itself."""
+    info = system_info if system_info is not None else parse_system_info(output)
+    lowered = output.lower()
+    markers = (
+        "invalid syntax",
+        "unknown command",
+        "server error",
+        "validation error",
+        "is invalid",
+        "should be in the range",
+    )
+    if any(marker in lowered for marker in markers):
+        raise RuntimeError("El equipo rechazó 'show system info'. No se considera conectado.")
+    hostname = (info.get("hostname") or "").strip()
+    if not hostname:
+        raise RuntimeError(
+            "show system info no devolvió un hostname. No se considera conectado al equipo."
+        )
+    return info
+
+
 def detect_kind(system_info: dict[str, str]) -> str:
     mode = system_info.get("system-mode", "").lower()
     model = system_info.get("model", "").lower()
