@@ -11,7 +11,7 @@ const state = {
 
 const titles = {
   connections: ["Conexiones", "Elige cómo cargar la configuración: por SSH o desde un fichero."],
-  inventory: ["Inventario", "Objetos, políticas, NAT y red leídos por SSH."],
+  inventory: ["Inventario", "Objetos, políticas, NAT y red leídos de la running-config."],
   changes: ["Cambios", "Genera instrucciones CLI a partir de un formulario."],
   review: ["Revisión", "Aplica al candidate, haz commit y, en Panorama, push."],
   history: ["Historial", "Operaciones locales sin passwords."],
@@ -72,6 +72,7 @@ function show(view) {
   updateSubtitle();
   if (view === "changes") renderChangeContext();
   if (view === "history") loadHistory();
+  if (view === "inventory" && state.session.connected && !state.inventory) loadInventory();
 }
 
 function selectSource(source) {
@@ -329,6 +330,7 @@ function renderInventory() {
     · ${esc(sys.model || inventory.kind)}
     · PAN-OS ${esc(sys["sw-version"] || "?")}
     · serial ${esc(sys.serial || "?")}
+    · running-config SSH
     · zonas ${zones}
   `;
   }
@@ -757,9 +759,17 @@ $("connect-btn").addEventListener("click", async () => {
     resetWorkspace();
     setUploadStatus("");
     $("ssh-password").value = "";
-    $("connect-status").textContent = `Conectado a ${deviceIdentity(state.session) || state.session.host}`;
+    $("connect-status").textContent = `Conectado a ${deviceIdentity(state.session) || state.session.host}. Importando running-config...`;
     setSessionLabel();
     fillContextSelects();
+    await loadInventory();
+    if (state.inventory) {
+      const host = (state.session.system && state.session.system.hostname) || state.session.host;
+      $("connect-status").textContent = `Conectado a ${deviceIdentity(state.session) || state.session.host}. Running-config de ${host} importada.`;
+    } else {
+      const detail = $("inventory-error").textContent || "No se pudo importar la running-config.";
+      $("connect-status").textContent = detail;
+    }
   } catch (error) {
     $("connect-status").textContent = error.message;
     $("connect-device-info").classList.add("hidden");
@@ -958,7 +968,7 @@ $("download-export").addEventListener("click", () => {
 });
 ["inventory-context", "inventory-rulebase", "inventory-template"].forEach((id) => {
   $(id).addEventListener("change", () => {
-    if (isFileMode()) loadInventory();
+    if (state.session.connected) loadInventory();
   });
 });
 

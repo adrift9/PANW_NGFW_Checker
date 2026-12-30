@@ -52,7 +52,7 @@ Para una demo sin equipo real:
 MOCK_SSH=true
 ```
 
-Luego crea un perfil cualquiera, conecta con cualquier password no vacío y pulsa **Leer del equipo**. Si el host contiene `pano`, el simulador responde como Panorama.
+Luego crea un perfil cualquiera y conecta con cualquier password no vacío. Al conectar se importa la running-config simulada y el inventario queda relleno. Si el host contiene `pano`, el simulador responde como Panorama.
 
 Con `MOCK_SSH=true` la aplicación **no abre SSH** hacia el host del perfil. El simulador se identifica como `pa-lab` o `panorama-lab`. La interfaz muestra el aviso **Modo simulado (MOCK_SSH=true): no se ha conectado a ningún equipo real** y la pastilla **Modo simulado**.
 
@@ -61,7 +61,7 @@ Con `MOCK_SSH=true` la aplicación **no abre SSH** hacia el host del perfil. El 
 1. Deja `MOCK_SSH=false`.
 2. Crea un perfil con la IP de management, usuario y tipo (firewall o Panorama).
 3. Conecta con el password SSH. No se guarda. Si la conexión es real, el estado muestra el hostname, modelo, serial y versión PAN-OS que devolvió el equipo. Si `show system info` no trae hostname o el equipo rechaza un comando, la conexión falla.
-4. Lee el inventario. En Panorama elige el device-group o `shared` y el template cuya red quieres revisar. Si la lectura falla, el error aparece en la vista Inventario.
+4. Al conectar, la aplicación lee la última **running-config** (`show config running`) y la importa con el mismo analizador que un fichero subido. El inventario y el export SET salen de esa configuración, no del candidate. **Leer del equipo** vuelve a pedir la running-config más reciente. En Panorama elige el device-group o `shared` y el template cuya red quieres revisar. Si la lectura o el parseo fallan, el error aparece en Conexiones y en Inventario.
 5. En **Cambios**, genera el CLI.
 6. En **Revisión**: aplicar candidate, commit y, si es Panorama, push al device-group.
 
@@ -125,7 +125,7 @@ Además de objetos y políticas, el inventario recoge lo necesario para revisar 
 - **Perfiles de red**: gestión de interfaz, protección de zona, monitorización y perfiles SD-WAN.
 - **SD-WAN**: perfil aplicado a ethernet o aggregate-ethernet, link tag, link type y ancho de banda de subida/bajada.
 
-Por SSH, en un firewall se lee `show network …` y `show zone`. En Panorama la red vive en templates: `show template <nombre> config network …` y `show template <nombre> config vsys vsys1 zone …`. El selector **Template** del inventario elige cuál se muestra, igual que el device-group elige la política.
+Por SSH se importa la running-config completa. En un firewall eso incluye `network` y las zonas del vsys. En Panorama la red vive en templates (`template/entry/config`); el selector **Template** del inventario elige cuál se muestra, igual que el device-group elige la política.
 
 Si la autenticación IKE usa clave precompartida, el inventario guarda solo el tipo `pre-shared-key`. No se recogen claves, passwords, claves privadas, contenido de certificados, comunidades SNMP ni hashes.
 
@@ -154,7 +154,7 @@ Orden de aplicación:
 
 Los prefijos son los mismos que usa el generador de CLI: `vsys vsysX` solo en firewalls multi-vsys, `shared` o `device-group X` en Panorama, y `template X config ...` para la red de Panorama.
 
-Por SSH se intenta leer `show` en formato `set` y, si no es posible, se regenera desde el inventario. Con un fichero se regenera a partir de lo parseado. El fichero subido sigue sin persistirse ni registrarse.
+Por SSH y con un fichero el export se regenera a partir de la configuración importada (running-config o fichero). Los secretos no se incluyen. La running-config leída por SSH se procesa en memoria y no se escribe en disco ni en los logs.
 
 ### Aplicar el export en otro firewall
 

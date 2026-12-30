@@ -2,8 +2,8 @@ from __future__ import annotations
 
 from typing import Any
 
-from app.cli.export import build_export_payload, export_from_inventory, export_from_show, merge_exports
-from app.parsers.set_config import parse_set_config, require_system_identity
+from app.parsers.set_config import require_system_identity
+from app.ssh.running_config import RunningConfigImportMixin
 
 
 FIREWALL_RUNNING = """
@@ -182,7 +182,7 @@ set template TPL-Branch config network profiles sdwan-interface-profile SDWAN-BB
 """.strip()
 
 
-class MockPanosSession:
+class MockPanosSession(RunningConfigImportMixin):
     def __init__(
         self,
         host: str,
@@ -203,6 +203,8 @@ class MockPanosSession:
         self.templates: list[str] = []
         self.running = ""
         self.candidate = ""
+        self.imported = None
+        self.fail_running_config = False
 
     def connect(self) -> dict[str, Any]:
         if not self.password:
@@ -234,10 +236,18 @@ class MockPanosSession:
             self.system_info,
         )
         self.candidate = self.running
+        try:
+            self.refresh_running_config()
+        except Exception:
+            self.disconnect()
+            raise
         return self.summary()
 
     def disconnect(self) -> None:
+        self.clear_imported_config()
         self.connected = False
+        self.running = ""
+        self.candidate = ""
 
     def summary(self) -> dict[str, Any]:
         return {
@@ -251,155 +261,15 @@ class MockPanosSession:
             "default_template": self.templates[0] if self.templates else "",
             "multi_vsys": len(self.vsys) > 1,
             "mock": True,
+            "config_source": "running-config",
+            "imported": self.imported is not None,
         }
 
-    def fetch_inventory(
-        self,
-        *,
-        vsys: str | None = None,
-        location: str = "local",
-        device_group: str | None = None,
-        rulebase: str = "rulebase",
-        template: str | None = None,
-    ) -> dict[str, Any]:
+    def read_running_config(self) -> str:
         self._ensure()
-        selected = None
-        if self.kind == "panorama":
-            if template:
-                if template not in self.templates:
-                    raise RuntimeError("Ese template no existe en Panorama")
-                selected = template
-            elif self.templates:
-                selected = self.templates[0]
-        inventory = parse_set_config(self.candidate)
-        if self.kind == "panorama":
-            inventory = _filter_panorama(inventory, location, device_group, rulebase, selected, self.candidate)
-        inventory["context"] = {
-            "vsys": vsys,
-            "location": location,
-            "device_group": device_group,
-            "rulebase": rulebase,
-            "template": selected,
-        }
-        inventory["system"] = self.system_info
-        inventory["kind"] = self.kind
-        inventory["templates"] = list(self.templates)
-        return inventory
-
-    def export_set(
-        self,
-        *,
-        scope: str = "context",
-        vsys: str | None = None,
-        location: str = "local",
-        device_group: str | None = None,
-        rulebase: str = "rulebase",
-        template: str | None = None,
-    ) -> dict[str, Any]:
-        self._ensure()
-        selected = None
-        if self.kind == "panorama":
-            if template:
-                if template not in self.templates:
-                    raise RuntimeError("Ese template no existe en Panorama")
-                selected = template
-            elif self.templates:
-                selected = self.templates[0]
-        raw = self._raw_for_export(scope, location, device_group, selected)
-        commands, warnings = export_from_show(raw)
-        method = "show"
-        if not commands:
-            method = "inventory"
-            commands, warnings = self._export_from_inventories(
-                scope, vsys, location, device_group, rulebase, selected
-            )
-        return build_export_payload(
-            commands=commands,
-            warnings=warnings,
-            scope=scope,
-            source="ssh",
-            method=method,
-            kind=self.kind,
-            system=self.system_info,
-        )
-
-    def _raw_for_export(
-        self,
-        scope: str,
-        location: str,
-        device_group: str | None,
-        template: str | None,
-    ) -> str:
-        lines: list[str] = []
-        for raw in self.candidate.splitlines():
-            stripped = raw.strip()
-            if not stripped.startswith("set "):
-                continue
-            if self.kind != "panorama":
-                lines.append(stripped)
-                continue
-            if scope == "full":
-                if stripped.startswith("set shared ") or stripped.startswith("set device-group "):
-                    lines.append(stripped)
-                elif template and stripped.startswith(f"set template {template} "):
-                    lines.append(stripped)
-                continue
-            if location in {"shared", "local"} and not device_group and stripped.startswith("set shared "):
-                lines.append(stripped)
-            elif location == "device-group" and device_group and f"device-group {device_group} " in stripped:
-                lines.append(stripped)
-            elif template and stripped.startswith(f"set template {template} "):
-                lines.append(stripped)
-        return "\n".join(lines)
-
-    def _export_from_inventories(
-        self,
-        scope: str,
-        vsys: str | None,
-        location: str,
-        device_group: str | None,
-        rulebase: str,
-        template: str | None,
-    ) -> tuple[list[str], list[str]]:
-        parts: list[tuple[list[str], list[str]]] = []
-        if self.kind == "panorama":
-            if scope == "full":
-                targets = [("shared", None), *[("device-group", name) for name in self.device_groups]]
-            elif location == "device-group" and device_group:
-                targets = [("device-group", device_group)]
-            else:
-                targets = [("shared", None)]
-            include_network = True
-            for loc, group in targets:
-                pre = self.fetch_inventory(
-                    location=loc, device_group=group, rulebase="pre-rulebase", template=template
-                )
-                post = self.fetch_inventory(
-                    location=loc, device_group=group, rulebase="post-rulebase", template=template
-                )
-                parts.append(
-                    export_from_inventory(
-                        pre,
-                        kind="panorama",
-                        location=loc,
-                        device_group=group,
-                        template=template,
-                        include_network=include_network,
-                        extra_rule_inventories=[("pre-rulebase", pre), ("post-rulebase", post)],
-                    )
-                )
-                include_network = False
-        else:
-            inventory = self.fetch_inventory(vsys=vsys, template=template)
-            parts.append(
-                export_from_inventory(
-                    inventory,
-                    kind="firewall",
-                    vsys=vsys or "vsys1",
-                    multi_vsys=len(self.vsys) > 1,
-                )
-            )
-        return merge_exports(parts)
+        if self.fail_running_config:
+            raise RuntimeError("No se pudo leer la running-config del equipo.")
+        return self.running
 
     def apply_commands(self, commands: list[str]) -> str:
         self._ensure()
@@ -415,11 +285,13 @@ class MockPanosSession:
             else:
                 raise RuntimeError(f"Comando no soportado en mock: {command}")
         self.candidate = "\n".join(lines)
+        self.clear_imported_config()
         return "\n".join(commands)
 
     def commit(self, description: str | None = None) -> str:
         self._ensure()
         self.running = self.candidate
+        self.clear_imported_config()
         suffix = f" ({description})" if description else ""
         return f"Commit succeeded{suffix}"
 
@@ -443,34 +315,3 @@ def _same_set_key(existing: str, incoming: str) -> bool:
     key_len = min(len(existing_tokens), len(incoming_tokens), 8)
     return existing_tokens[: key_len - 1] == incoming_tokens[: key_len - 1] and existing != incoming
 
-
-def _filter_panorama(
-    inventory: dict[str, Any],
-    location: str,
-    device_group: str | None,
-    rulebase: str,
-    template: str | None,
-    candidate: str,
-) -> dict[str, Any]:
-    rb = rulebase if rulebase != "rulebase" else "pre-rulebase"
-    raw = []
-    for line in candidate.splitlines():
-        stripped = line.strip()
-        if location == "shared" and stripped.startswith("set shared "):
-            if "pre-rulebase" in stripped or "post-rulebase" in stripped:
-                if rb in stripped:
-                    raw.append(stripped)
-            else:
-                raw.append(stripped)
-        elif location == "device-group" and device_group and f"device-group {device_group} " in stripped:
-            if "pre-rulebase" in stripped or "post-rulebase" in stripped:
-                if rb in stripped:
-                    raw.append(stripped)
-            else:
-                raw.append(stripped)
-        elif template and stripped.startswith(f"set template {template} "):
-            raw.append(stripped)
-    parsed = parse_set_config("\n".join(raw))
-    if not parsed.get("zones"):
-        parsed["zones"] = []
-    return parsed
