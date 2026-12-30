@@ -23,6 +23,9 @@ _PROMPT_RE = re.compile(
     r")?>\s*"
 )
 _CONFIG_START_RE = re.compile(r"(?m)^\s*config\s*\{")
+_PANOS_UUID_RE = re.compile(
+    r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+)
 _XML_START_RE = re.compile(r"<(?:\?xml|response|config)\b", re.IGNORECASE)
 _BRACE_OPEN_RE = re.compile(r"(?:^|\n)\s*[\w./:-]+\s*\{")
 _ERROR_MARKERS = (
@@ -203,7 +206,7 @@ def brace_config_to_set(text: str) -> str:
                 extra_name.append(tokens[look])
                 look += 1
             if extra_name and look < len(tokens) and tokens[look] == "{":
-                head = " ".join([head, *extra_name])
+                head = _brace_object_name(head, extra_name)
                 index = look
             nxt = tokens[index] if index < len(tokens) else ""
             if nxt == "{":
@@ -254,6 +257,23 @@ def brace_config_to_set(text: str) -> str:
     if not lines:
         raise BraceConfigError("el formato de llaves no contenía configuración reconocible")
     return "\n".join(lines)
+
+
+def _is_panos_uuid(token: str) -> bool:
+    return bool(_PANOS_UUID_RE.fullmatch(token))
+
+
+def _brace_object_name(head: str, extra_name: list[str]) -> str:
+    """Join unquoted name tokens; drop a trailing PAN-OS 11 object UUID.
+
+    PAN-OS 11 brace dumps open named blocks as `name uuid {`. The UUID is not
+    part of the object name and does not belong in `set` commands. A block
+    whose only name token is a UUID keeps that UUID.
+    """
+    parts = [head, *extra_name]
+    if len(parts) >= 2 and _is_panos_uuid(parts[-1]):
+        parts = parts[:-1]
+    return " ".join(parts)
 
 
 def _tokenize_braces(text: str) -> list[str]:

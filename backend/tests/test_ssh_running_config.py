@@ -421,6 +421,209 @@ def test_unquoted_spaced_brace_names_import():
     assert HASH not in exported["text"]
 
 
+PANOS11_RULE_UUID_BRACE = """
+config {
+  mgt-config {
+    users {
+      admin {
+        phash SYNTHETIC-HASH-MARKER;
+      }
+    }
+  }
+  devices {
+    localhost.localdomain {
+      deviceconfig {
+        system {
+          hostname pa-brace;
+        }
+      }
+      network {
+        interface {
+          ethernet {
+            ethernet1/1 {
+              layer3 {
+                ip 203.0.113.1/24;
+              }
+            }
+          }
+        }
+        ike {
+          gateway {
+            GW-HQ {
+              authentication {
+                pre-shared-key {
+                  key SYNTHETIC-PSK-MARKER;
+                }
+              }
+            }
+          }
+        }
+      }
+      vsys {
+        vsys1 {
+          address {
+            WEB-01 {
+              ip-netmask 10.10.10.10/32;
+            }
+          }
+          rulebase {
+            security {
+              rules {
+                allow aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee {
+                  from LAN;
+                  to untrust;
+                  source any;
+                  destination WEB-01;
+                  application any;
+                  service application-default;
+                  action allow;
+                }
+                Allow Web {
+                  from trust;
+                  to untrust;
+                  source any;
+                  destination WEB-01;
+                  application any;
+                  service application-default;
+                  action allow;
+                }
+                "Allow Web Quoted" 11111111-2222-4333-8444-555555555555 {
+                  from trust;
+                  to untrust;
+                  source any;
+                  destination WEB-01;
+                  application any;
+                  service application-default;
+                  action allow;
+                }
+                Allow Web UUID 22222222-3333-4444-8555-666666666666 {
+                  from trust;
+                  to untrust;
+                  source any;
+                  destination WEB-01;
+                  application any;
+                  service application-default;
+                  action allow;
+                }
+                99999999-aaaa-4bbb-8ccc-dddddddddddd {
+                  from trust;
+                  to untrust;
+                  source any;
+                  destination any;
+                  application any;
+                  service application-default;
+                  action deny;
+                }
+              }
+            }
+            nat {
+              rules {
+                snat bbbbbbbb-cccc-4ddd-8eee-ffffffffffff {
+                  from LAN;
+                  to untrust;
+                  source any;
+                  destination any;
+                  service any;
+                }
+                snat2 cccccccc-dddd-4eee-8fff-000000000000 {
+                  from LAN;
+                  to untrust;
+                  source any;
+                  destination any;
+                  service any;
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+""".strip()
+
+
+def test_panos11_rule_uuid_is_not_part_of_the_name():
+    raw = f"admin@pa-lab> show config running\n{PANOS11_RULE_UUID_BRACE}\nadmin@pa-lab>"
+    payload = extract_running_payload(raw)
+    converted = brace_config_to_set(payload)
+    assert "rules allow from LAN" in converted
+    assert "rules snat from LAN" in converted
+    assert "rules snat2 from LAN" in converted
+    assert 'rules "Allow Web"' in converted
+    assert 'rules "Allow Web Quoted"' in converted
+    assert 'rules "Allow Web UUID"' in converted
+    assert "rules 99999999-aaaa-4bbb-8ccc-dddddddddddd" in converted
+    assert "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee" not in converted
+    assert "11111111-2222-4333-8444-555555555555" not in converted
+    assert "22222222-3333-4444-8555-666666666666" not in converted
+    assert "bbbbbbbb-cccc-4ddd-8eee-ffffffffffff" not in converted
+    assert "cccccccc-dddd-4eee-8fff-000000000000" not in converted
+    assert '"allow aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"' not in converted
+    imported = import_running_config(raw, kind_hint="firewall", system={"hostname": "pa-brace"})
+    inventory = imported.fetch_inventory()
+    assert list(inventory["security_rules"]) == [
+        "allow",
+        "Allow Web",
+        "Allow Web Quoted",
+        "Allow Web UUID",
+        "99999999-aaaa-4bbb-8ccc-dddddddddddd",
+    ]
+    assert list(inventory["nat_rules"]) == ["snat", "snat2"]
+    blob = repr(inventory)
+    assert PSK not in blob
+    assert HASH not in blob
+    exported = imported.export_set(scope="full")
+    text = exported["text"]
+    assert "rules allow from LAN" in text
+    assert "rules snat from LAN" in text
+    assert "rules snat2 from LAN" in text
+    assert 'rules "Allow Web"' in text
+    assert 'rules "Allow Web Quoted"' in text
+    assert 'rules "Allow Web UUID"' in text
+    assert "rules 99999999-aaaa-4bbb-8ccc-dddddddddddd" in text
+    assert "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee" not in text
+    assert "11111111-2222-4333-8444-555555555555" not in text
+    assert "22222222-3333-4444-8555-666666666666" not in text
+    assert PSK not in text
+    assert HASH not in text
+
+
+def test_quoted_spaced_name_with_uuid_keeps_the_name():
+    raw = """
+config {
+  devices {
+    localhost.localdomain {
+      vsys {
+        vsys1 {
+          rulebase {
+            security {
+              rules {
+                "Allow Web" 11111111-2222-4333-8444-555555555555 {
+                  from trust;
+                  to untrust;
+                  source any;
+                  destination any;
+                  application any;
+                  service application-default;
+                  action allow;
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+""".strip()
+    converted = brace_config_to_set(raw)
+    assert 'rules "Allow Web"' in converted
+    assert "11111111-2222-4333-8444-555555555555" not in converted
+    imported = import_running_config(raw, kind_hint="firewall")
+    assert list(imported.fetch_inventory()["security_rules"]) == ["Allow Web"]
+
+
 def test_hash_inside_brace_value_is_not_a_comment():
     raw = FIREWALL_BRACE.replace(
         "phash SYNTHETIC-HASH-MARKER;",
