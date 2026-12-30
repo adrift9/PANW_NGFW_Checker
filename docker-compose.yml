@@ -4,9 +4,10 @@ services:
     container_name: paloalto-console
     ports:
       - "${APP_PORT:-8080}:8080"
-    env_file:
-      - .env
     environment:
+      APP_PASSWORD: ${APP_PASSWORD:-}
+      MOCK_SSH: ${MOCK_SSH:-false}
+      MAX_CONFIG_UPLOAD_MB: ${MAX_CONFIG_UPLOAD_MB:-20}
       DATABASE_PATH: /data/paloalto.db
     volumes:
       - paloalto-data:/data
