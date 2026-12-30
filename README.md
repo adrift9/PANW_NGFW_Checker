@@ -148,7 +148,7 @@ Cada tabla tiene casillas para incluir o dejar fuera del SET: direcciones, grupo
 
 **Exportar SET** usa el inventario ya editado y solo los elementos seleccionados. Si una regla, grupo, zona, VR, ruta, BGP, OSPF, IKE, IPSec o NAT seleccionado referencia un objeto o interfaz desmarcado, el export no inventa ese objeto: deja la referencia y muestra un aviso. Tras un guardado o un cambio de selección el panel SET se marca desactualizado hasta que vuelves a exportar.
 
-**Leer del equipo** vuelve a pedir la running-config. El resto de lecturas y guardados del inventario usan la copia ya importada. Si hay borrador, se pide confirmación para descartarlo; **Cancelar** no recarga. Desconectar, cambiar de contexto o aplicar/commit también avisan si hay borrador. **Descartar borrador** vuelve al inventario original.
+**Leer del equipo** vuelve a pedir la running-config. El resto de lecturas y guardados del inventario usan la copia ya importada. Si hay borrador, se pide confirmación para descartarlo; al aceptar se descarta y se relée el equipo. **Cancelar** no recarga. Desconectar, cambiar de contexto o aplicar/commit/push también avisan si hay borrador; al aceptar, el inventario y el panel SET se refrescan sin el borrador. **Descartar borrador** vuelve al inventario original sin pedir de nuevo la running-config.
 
 Los secretos siguen fuera del inventario y del export.
 

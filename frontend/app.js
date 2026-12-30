@@ -412,6 +412,12 @@ function invalidateExport() {
   renderExport();
 }
 
+function clearExport() {
+  state.exportData = null;
+  state.exportStale = false;
+  renderExport();
+}
+
 function renderDraftBanner() {
   const draft = draftState();
   const banner = $("draft-banner");
@@ -1066,7 +1072,8 @@ async function loadInventory(options = {}) {
     params.set("discard_draft", "true");
   } else if (options.discard) {
     params.set("discard_draft", "true");
-  } else if (options.reload) {
+  }
+  if (options.reload && !options.discard) {
     params.set("reload", "true");
   }
   try {
@@ -1209,7 +1216,7 @@ $("discard-draft").addEventListener("click", async () => {
     if (!confirm("¿Descartar el borrador local y volver al inventario original?")) return;
   }
   state.pendingEdits = {};
-  await loadInventory({ discard: true, reload: true });
+  await loadInventory({ discard: true });
 });
 $("export-set-btn").addEventListener("click", exportSet);
 
@@ -1334,7 +1341,8 @@ async function runJob(step) {
     commit: "¿Hacer commit de la configuración candidate?",
     push: "¿Empujar la política shared al device-group?",
   };
-  if (draftDirty() && !confirmDiscardDraft(step === "apply" ? "Aplicar" : "El commit")) return;
+  const discardLabels = { apply: "Aplicar", commit: "El commit", push: "El push" };
+  if (draftDirty() && !confirmDiscardDraft(discardLabels[step])) return;
   if (!confirm(labels[step])) return;
   const body = { confirm: true };
   if (step === "push") body.device_group = currentContext().device_group;
@@ -1344,6 +1352,9 @@ async function runJob(step) {
       body: JSON.stringify(body),
     });
     renderReview();
+    state.pendingEdits = {};
+    clearExport();
+    await loadInventory();
   } catch (error) {
     $("review-status").textContent = error.message;
   }

@@ -576,6 +576,8 @@ def push_change(
     except Exception as exc:  # noqa: BLE001
         db.update_job(job_id, "failed", str(exc))
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    runtime.last_inventory = None
+    runtime.draft.clear()
     updated = db.update_job(job_id, "pushed", result)
     return updated or job
 
