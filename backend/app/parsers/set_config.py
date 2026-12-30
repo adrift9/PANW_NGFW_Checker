@@ -1,0 +1,200 @@
+from __future__ import annotations
+
+import re
+import shlex
+from typing import Any
+
+
+LIST_FIELDS = {
+    "from",
+    "to",
+    "source",
+    "destination",
+    "application",
+    "service",
+    "source-user",
+    "category",
+    "static",
+    "members",
+    "tag",
+}
+
+
+def tokenize(line: str) -> list[str]:
+    try:
+        return shlex.split(line, posix=True)
+    except ValueError:
+        return line.split()
+
+
+def parse_system_info(output: str) -> dict[str, str]:
+    info: dict[str, str] = {}
+    for raw in output.splitlines():
+        line = raw.strip()
+        if ":" not in line:
+            continue
+        key, value = line.split(":", 1)
+        info[key.strip()] = value.strip()
+    return info
+
+
+def detect_kind(system_info: dict[str, str]) -> str:
+    mode = system_info.get("system-mode", "").lower()
+    model = system_info.get("model", "").lower()
+    family = system_info.get("family", "").lower()
+    if "panorama" in mode or "panorama" in model or family == "m":
+        return "panorama"
+    return "firewall"
+
+
+def parse_vsys_list(output: str) -> list[str]:
+    names: list[str] = []
+    for raw in output.splitlines():
+        line = raw.strip()
+        if not line or line.lower().startswith("vsys") and "name" in line.lower():
+            continue
+        match = re.search(r"\b(vsys\d+)\b", line, re.IGNORECASE)
+        if match:
+            name = match.group(1)
+            if name not in names:
+                names.append(name)
+    return names or ["vsys1"]
+
+
+def parse_device_groups(output: str) -> list[str]:
+    groups: list[str] = []
+    for raw in output.splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        lowered = line.lower()
+        if (
+            lowered.startswith("device-group")
+            or lowered.startswith("device group")
+            or lowered.startswith("name")
+            or set(line) <= {"-", "="}
+        ):
+            continue
+        token = line.split()[0].strip(":")
+        if token and token not in groups and token.lower() not in {"shared", "total"}:
+            groups.append(token)
+    return groups
+
+
+def parse_set_config(output: str) -> dict[str, Any]:
+    inventory: dict[str, Any] = {
+        "addresses": {},
+        "address_groups": {},
+        "services": {},
+        "service_groups": {},
+        "security_rules": {},
+        "nat_rules": {},
+        "zones": [],
+        "raw": [],
+    }
+    zones: set[str] = set()
+
+    for raw in output.splitlines():
+        line = raw.strip()
+        if not line.startswith("set "):
+            continue
+        inventory["raw"].append(line)
+        tokens = tokenize(line)
+        if len(tokens) < 3:
+            continue
+        _ingest_tokens(tokens[1:], inventory, zones)
+
+    inventory["zones"] = sorted(zones)
+    return inventory
+
+
+def _ingest_tokens(tokens: list[str], inventory: dict[str, Any], zones: set[str]) -> None:
+    idx = 0
+    if tokens[idx] == "vsys" and len(tokens) > 2:
+        idx += 2
+    elif tokens[idx] == "shared":
+        idx += 1
+    elif tokens[idx] == "device-group" and len(tokens) > 2:
+        idx += 2
+
+    if idx >= len(tokens):
+        return
+
+    head = tokens[idx]
+    rest = tokens[idx + 1 :]
+
+    if head == "address" and rest:
+        _upsert_object(inventory["addresses"], rest[0], rest[1:])
+        return
+    if head == "address-group" and rest:
+        _upsert_object(inventory["address_groups"], rest[0], rest[1:])
+        return
+    if head == "service" and rest:
+        _upsert_object(inventory["services"], rest[0], rest[1:])
+        return
+    if head == "service-group" and rest:
+        _upsert_object(inventory["service_groups"], rest[0], rest[1:])
+        return
+    if head == "zone" and rest:
+        zones.add(rest[0])
+        return
+    if head in {"rulebase", "pre-rulebase", "post-rulebase"} and len(rest) >= 3:
+        rule_type = rest[0]
+        if rest[1] != "rules":
+            return
+        rule_name = rest[2]
+        fields = rest[3:]
+        bucket = "security_rules" if rule_type == "security" else "nat_rules" if rule_type == "nat" else None
+        if not bucket:
+            return
+        rule = _upsert_object(inventory[bucket], rule_name, fields)
+        rule["rulebase"] = head
+        for zone_field in ("from", "to"):
+            for zone in _as_list(rule.get(zone_field)):
+                if zone and zone != "any":
+                    zones.add(zone)
+
+
+def _upsert_object(bucket: dict[str, Any], name: str, fields: list[str]) -> dict[str, Any]:
+    obj = bucket.setdefault(name, {"name": name})
+    if not fields:
+        return obj
+    key = fields[0]
+    values = fields[1:]
+    if key == "protocol" and values:
+        proto = values[0]
+        obj["protocol"] = proto
+        if len(values) >= 3 and values[1] == "port":
+            obj["port"] = values[2]
+        elif len(values) >= 2:
+            obj["port"] = values[1]
+        return obj
+    if key in {"ip-netmask", "ip-range", "fqdn", "ip-wildcard"} and values:
+        obj["type"] = key
+        obj["value"] = values[0]
+        return obj
+    if key in LIST_FIELDS:
+        current = _as_list(obj.get(key))
+        for value in values:
+            if value in {"[", "]"}:
+                continue
+            if value not in current:
+                current.append(value)
+        obj[key] = current
+        return obj
+    if key in {"source-translation", "destination-translation"}:
+        obj[key] = " ".join(values)
+        return obj
+    if key in {"description", "action", "disabled", "log-end", "log-start", "service"}:
+        obj[key] = " ".join(values) if values else ""
+        return obj
+    obj[key] = values[0] if len(values) == 1 else values
+    return obj
+
+
+def _as_list(value: Any) -> list[str]:
+    if value is None:
+        return []
+    if isinstance(value, list):
+        return [str(item) for item in value]
+    return [str(value)]

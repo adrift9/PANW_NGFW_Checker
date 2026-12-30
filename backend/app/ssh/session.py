@@ -1,0 +1,34 @@
+from __future__ import annotations
+
+from typing import Any, Protocol
+
+
+class PanosSession(Protocol):
+    host: str
+    username: str
+    kind: str
+
+    def connect(self) -> dict[str, Any]:
+        ...
+
+    def disconnect(self) -> None:
+        ...
+
+    def fetch_inventory(
+        self,
+        *,
+        vsys: str | None = None,
+        location: str = "local",
+        device_group: str | None = None,
+        rulebase: str = "rulebase",
+    ) -> dict[str, Any]:
+        ...
+
+    def apply_commands(self, commands: list[str]) -> str:
+        ...
+
+    def commit(self, description: str | None = None) -> str:
+        ...
+
+    def commit_all(self, device_group: str) -> str:
+        ...

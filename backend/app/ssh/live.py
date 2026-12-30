@@ -1,0 +1,233 @@
+from __future__ import annotations
+
+from typing import Any
+
+from netmiko import ConnectHandler
+from netmiko.exceptions import NetmikoAuthenticationException, NetmikoTimeoutException
+
+from app.parsers.set_config import (
+    detect_kind,
+    parse_device_groups,
+    parse_set_config,
+    parse_system_info,
+    parse_vsys_list,
+)
+
+
+class LivePanosSession:
+    def __init__(
+        self,
+        host: str,
+        username: str,
+        password: str,
+        port: int = 22,
+        kind: str | None = None,
+    ) -> None:
+        self.host = host
+        self.username = username
+        self.password = password
+        self.port = port
+        self.kind = kind or "firewall"
+        self._conn = None
+        self.system_info: dict[str, str] = {}
+        self.vsys: list[str] = []
+        self.device_groups: list[str] = []
+
+    def connect(self) -> dict[str, Any]:
+        try:
+            self._conn = ConnectHandler(
+                device_type="paloalto_panos",
+                host=self.host,
+                username=self.username,
+                password=self.password,
+                port=self.port,
+                fast_cli=False,
+                conn_timeout=15,
+            )
+        except NetmikoAuthenticationException as exc:
+            raise RuntimeError("Autenticación SSH rechazada") from exc
+        except NetmikoTimeoutException as exc:
+            raise RuntimeError("Tiempo de espera agotado al conectar por SSH") from exc
+        except Exception as exc:  # noqa: BLE001
+            raise RuntimeError(f"No se pudo abrir la sesión SSH: {exc}") from exc
+
+        self._prepare()
+        info_out = self._op("show system info")
+        self.system_info = parse_system_info(info_out)
+        detected = detect_kind(self.system_info)
+        self.kind = detected
+        if self.kind == "panorama":
+            self.device_groups = parse_device_groups(self._op("show devicegroups name"))
+            self.vsys = []
+        else:
+            try:
+                self.vsys = parse_vsys_list(self._op("show vsys"))
+            except Exception:  # noqa: BLE001
+                self.vsys = ["vsys1"]
+        return self.summary()
+
+    def disconnect(self) -> None:
+        if self._conn is not None:
+            try:
+                self._conn.disconnect()
+            finally:
+                self._conn = None
+
+    def summary(self) -> dict[str, Any]:
+        return {
+            "host": self.host,
+            "username": self.username,
+            "kind": self.kind,
+            "system": self.system_info,
+            "vsys": self.vsys,
+            "device_groups": self.device_groups,
+            "multi_vsys": len(self.vsys) > 1,
+            "mock": False,
+        }
+
+    def fetch_inventory(
+        self,
+        *,
+        vsys: str | None = None,
+        location: str = "local",
+        device_group: str | None = None,
+        rulebase: str = "rulebase",
+    ) -> dict[str, Any]:
+        self._ensure()
+        commands = self._show_commands(vsys, location, device_group, rulebase)
+        chunks: list[str] = []
+        self._enter_config()
+        try:
+            for command in commands:
+                chunks.append(self._config(command))
+        finally:
+            self._exit_config()
+        inventory = parse_set_config("\n".join(chunks))
+        inventory["context"] = {
+            "vsys": vsys,
+            "location": location,
+            "device_group": device_group,
+            "rulebase": rulebase,
+        }
+        inventory["system"] = self.system_info
+        inventory["kind"] = self.kind
+        return inventory
+
+    def apply_commands(self, commands: list[str]) -> str:
+        self._ensure()
+        outputs: list[str] = []
+        self._enter_config()
+        try:
+            for command in commands:
+                output = self._config(command)
+                outputs.append(f"{command}\n{output}".strip())
+                if _looks_like_error(output):
+                    raise RuntimeError(f"El firewall rechazó el comando: {command}\n{output}")
+        finally:
+            self._exit_config()
+        return "\n\n".join(outputs)
+
+    def commit(self, description: str | None = None) -> str:
+        self._ensure()
+        command = "commit"
+        if description:
+            safe = description.replace('"', "")
+            command = f'commit description "{safe}"'
+        output = self._op(command)
+        if _looks_like_error(output):
+            raise RuntimeError(output)
+        return output
+
+    def commit_all(self, device_group: str) -> str:
+        self._ensure()
+        if self.kind != "panorama":
+            raise RuntimeError("commit-all solo está disponible en Panorama")
+        output = self._op(f"commit-all shared-policy device-group {device_group}")
+        if _looks_like_error(output):
+            raise RuntimeError(output)
+        return output
+
+    def _prepare(self) -> None:
+        self._op("set cli pager off")
+        self._op("set cli scripting-mode on")
+        self._op("set cli config-output-format set")
+
+    def _show_commands(
+        self,
+        vsys: str | None,
+        location: str,
+        device_group: str | None,
+        rulebase: str,
+    ) -> list[str]:
+        if self.kind == "panorama":
+            if location == "shared":
+                prefix = "shared"
+            else:
+                if not device_group:
+                    raise RuntimeError("Selecciona un device-group")
+                prefix = f"device-group {device_group}"
+            rb = rulebase if rulebase != "rulebase" else "pre-rulebase"
+            return [
+                f"show {prefix} address",
+                f"show {prefix} address-group",
+                f"show {prefix} service",
+                f"show {prefix} service-group",
+                f"show {prefix} {rb} security rules",
+                f"show {prefix} {rb} nat rules",
+            ]
+        if vsys and len(self.vsys) > 1:
+            prefix = f"vsys {vsys}"
+            return [
+                f"show {prefix} address",
+                f"show {prefix} address-group",
+                f"show {prefix} service",
+                f"show {prefix} service-group",
+                f"show {prefix} zone",
+                f"show {prefix} rulebase security rules",
+                f"show {prefix} rulebase nat rules",
+            ]
+        return [
+            "show address",
+            "show address-group",
+            "show service",
+            "show service-group",
+            "show zone",
+            "show rulebase security rules",
+            "show rulebase nat rules",
+        ]
+
+    def _enter_config(self) -> None:
+        self._ensure()
+        self._conn.config_mode()  # type: ignore[union-attr]
+
+    def _exit_config(self) -> None:
+        if self._conn is not None:
+            try:
+                self._conn.exit_config_mode()
+            except Exception:  # noqa: BLE001
+                self._conn.send_command("exit", expect_string=r"[>#]")
+
+    def _op(self, command: str) -> str:
+        self._ensure()
+        return str(self._conn.send_command(command, expect_string=r">", read_timeout=90))  # type: ignore[union-attr]
+
+    def _config(self, command: str) -> str:
+        self._ensure()
+        return str(self._conn.send_command(command, expect_string=r"#", read_timeout=90))  # type: ignore[union-attr]
+
+    def _ensure(self) -> None:
+        if self._conn is None:
+            raise RuntimeError("No hay sesión SSH activa")
+
+
+def _looks_like_error(output: str) -> bool:
+    lowered = output.lower()
+    markers = (
+        "invalid syntax",
+        "unknown command",
+        "server error",
+        "validation error",
+        "is invalid",
+        "should be in the range",
+    )
+    return any(marker in lowered for marker in markers)

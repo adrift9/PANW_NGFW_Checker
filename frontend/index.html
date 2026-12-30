@@ -1,0 +1,193 @@
+<!DOCTYPE html>
+<html lang="es">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Palo Alto Console</title>
+    <link rel="stylesheet" href="/assets/styles.css" />
+  </head>
+  <body>
+    <div id="login-screen" class="login-screen hidden">
+      <form id="login-form" class="card login-card">
+        <p class="eyebrow">Acceso local</p>
+        <h1>Palo Alto Console</h1>
+        <p class="muted">Introduce el password de la aplicación para continuar.</p>
+        <label>
+          Password
+          <input id="app-password" type="password" autocomplete="current-password" />
+        </label>
+        <button type="submit">Entrar</button>
+        <p id="login-error" class="error"></p>
+      </form>
+    </div>
+
+    <div id="app-shell" class="app-shell hidden">
+      <aside class="sidebar">
+        <div>
+          <p class="eyebrow">SSH / PAN-OS</p>
+          <h1>Palo Alto Console</h1>
+        </div>
+        <nav>
+          <button class="nav-btn active" data-view="connections">Conexiones</button>
+          <button class="nav-btn" data-view="inventory">Inventario</button>
+          <button class="nav-btn" data-view="changes">Cambios</button>
+          <button class="nav-btn" data-view="review">Revisión</button>
+          <button class="nav-btn" data-view="history">Historial</button>
+        </nav>
+        <div class="sidebar-status">
+          <p id="session-label" class="muted">Sin conexión SSH</p>
+          <button id="disconnect-btn" class="ghost" type="button">Desconectar</button>
+        </div>
+      </aside>
+
+      <main>
+        <header class="topbar">
+          <div>
+            <h2 id="view-title">Conexiones</h2>
+            <p id="view-subtitle" class="muted">Guarda un firewall o Panorama y abre sesión SSH.</p>
+          </div>
+          <span id="mode-pill" class="pill">SSH real</span>
+        </header>
+
+        <section id="view-connections" class="view">
+          <div class="grid two">
+            <form id="device-form" class="card">
+              <h3>Nuevo dispositivo</h3>
+              <label>Nombre <input name="name" required placeholder="FW sede norte" /></label>
+              <label>Host / IP <input name="host" required placeholder="192.168.1.1" /></label>
+              <label>Puerto <input name="port" type="number" value="22" /></label>
+              <label>Usuario SSH <input name="username" required value="admin" /></label>
+              <label>
+                Tipo
+                <select name="kind">
+                  <option value="firewall">Firewall PAN-OS</option>
+                  <option value="panorama">Panorama</option>
+                </select>
+              </label>
+              <button type="submit">Guardar perfil</button>
+            </form>
+
+            <div class="card">
+              <h3>Conectar</h3>
+              <p class="muted">El password SSH se usa solo en esta sesión y no se guarda.</p>
+              <label>
+                Dispositivo
+                <select id="connect-device"></select>
+              </label>
+              <label>
+                Password SSH
+                <input id="ssh-password" type="password" autocomplete="off" />
+              </label>
+              <button id="connect-btn" type="button">Probar y conectar</button>
+              <p id="connect-status" class="muted"></p>
+            </div>
+          </div>
+
+          <div class="card">
+            <h3>Perfiles guardados</h3>
+            <div id="device-list" class="stack"></div>
+          </div>
+        </section>
+
+        <section id="view-inventory" class="view hidden">
+          <div class="card toolbar">
+            <label>
+              Contexto
+              <select id="inventory-context"></select>
+            </label>
+            <label>
+              Rulebase
+              <select id="inventory-rulebase">
+                <option value="pre-rulebase">pre-rulebase</option>
+                <option value="post-rulebase">post-rulebase</option>
+                <option value="rulebase">rulebase local</option>
+              </select>
+            </label>
+            <label class="grow">
+              Buscar
+              <input id="inventory-search" placeholder="Nombre, IP, zona..." />
+            </label>
+            <button id="refresh-inventory" type="button">Leer del equipo</button>
+          </div>
+          <div id="system-box" class="card muted">Conecta un equipo para leer el inventario.</div>
+          <div class="grid two">
+            <div class="card">
+              <h3>Objetos de dirección</h3>
+              <div id="table-addresses"></div>
+            </div>
+            <div class="card">
+              <h3>Grupos y servicios</h3>
+              <div id="table-services"></div>
+            </div>
+          </div>
+          <div class="card">
+            <h3>Políticas de seguridad</h3>
+            <div id="table-security"></div>
+          </div>
+          <div class="card">
+            <h3>NAT</h3>
+            <div id="table-nat"></div>
+          </div>
+        </section>
+
+        <section id="view-changes" class="view hidden">
+          <form id="change-form" class="card">
+            <div class="grid three">
+              <label>
+                Acción
+                <select name="action">
+                  <option value="create">Crear</option>
+                  <option value="update">Editar</option>
+                  <option value="delete">Borrar</option>
+                </select>
+              </label>
+              <label>
+                Tipo
+                <select name="object_kind" id="object-kind">
+                  <option value="address">Objeto de dirección</option>
+                  <option value="address-group">Grupo de direcciones</option>
+                  <option value="service">Servicio</option>
+                  <option value="service-group">Grupo de servicios</option>
+                  <option value="security-rule">Regla de seguridad</option>
+                  <option value="nat-rule">Regla NAT</option>
+                </select>
+              </label>
+              <label>
+                Nombre
+                <input name="name" required placeholder="Allow-Web" />
+              </label>
+            </div>
+            <div id="payload-fields" class="grid two"></div>
+            <button type="submit">Generar CLI</button>
+          </form>
+        </section>
+
+        <section id="view-review" class="view hidden">
+          <div id="review-empty" class="card muted">Genera un cambio para revisar los comandos.</div>
+          <div id="review-box" class="hidden">
+            <div class="card">
+              <h3>Comandos generados</h3>
+              <pre id="cli-preview"></pre>
+              <div id="warning-list" class="stack"></div>
+            </div>
+            <div class="card actions">
+              <p class="muted">Cada paso pide confirmación. El commit es independiente de aplicar al candidate.</p>
+              <button id="apply-btn" type="button">1. Aplicar al candidate</button>
+              <button id="commit-btn" type="button">2. Commit</button>
+              <button id="push-btn" type="button">3. Push Panorama al device-group</button>
+              <p id="review-status" class="muted"></p>
+            </div>
+          </div>
+        </section>
+
+        <section id="view-history" class="view hidden">
+          <div class="card">
+            <div id="history-list" class="stack"></div>
+          </div>
+        </section>
+      </main>
+    </div>
+
+    <script src="/assets/app.js"></script>
+  </body>
+</html>
