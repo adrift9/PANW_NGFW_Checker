@@ -7,7 +7,8 @@ Herramienta web para conectarse por SSH a firewalls PAN-OS y a Panorama, leer ob
 - Guarda perfiles de firewall o Panorama (sin password).
 - Dos formas de cargar la configuración: sesión SSH o subida de un fichero (XML o comandos `set`).
 - Lee inventario: direcciones, grupos, servicios, reglas de seguridad y NAT.
-- En Panorama trabaja sobre `shared` o un device-group, con `pre-rulebase` o `post-rulebase`.
+- También lee la red: zonas, interfaces, virtual routers, IPSec, perfiles de red y SD-WAN.
+- En Panorama trabaja sobre `shared` o un device-group, con `pre-rulebase` o `post-rulebase`, y elige un template para la red.
 - Genera comandos `set` / `delete`.
 - Aplica al **candidate** solo tras confirmación.
 - El **commit** es un segundo paso confirmado.
@@ -57,7 +58,7 @@ Luego crea un perfil cualquiera, conecta con cualquier password no vacío y puls
 1. Deja `MOCK_SSH=false`.
 2. Crea un perfil con la IP de management, usuario y tipo (firewall o Panorama).
 3. Conecta con el password SSH. No se guarda.
-4. Lee el inventario.
+4. Lee el inventario. En Panorama elige el device-group o `shared` y el template cuya red quieres revisar.
 5. En **Cambios**, genera el CLI.
 6. En **Revisión**: aplicar candidate, commit y, si es Panorama, push al device-group.
 
@@ -68,21 +69,21 @@ Hace falta un usuario con permiso de lectura y, para aplicar cambios, de configu
 1. En **Conexiones**, elige **Subir fichero**.
 2. Selecciona o arrastra el fichero. El tipo (firewall o Panorama) se detecta solo; puedes forzarlo si el fichero es parcial.
 3. Pulsa **Cargar fichero** y después **Ver inventario**.
-4. En Panorama, cambia entre `shared` y los device-groups, y entre `pre-rulebase` y `post-rulebase`.
+4. En Panorama, cambia entre `shared` y los device-groups, entre `pre-rulebase` y `post-rulebase`, y elige el template de red.
 5. En **Cambios**, genera el CLI y cópialo desde **Revisión**.
 
 ### Formatos admitidos
 
 - **XML de PAN-OS** con raíz `<config>`, como `running-config.xml` (*Device/Panorama > Setup > Operations > Export named configuration snapshot*). También se acepta la respuesta de la API XML `<response><result><config>…`.
-  - Firewall: objetos, zonas, reglas de seguridad y NAT de cada `vsys`.
-  - Panorama: objetos y reglas `pre-rulebase` y `post-rulebase` de `shared` y de cada device-group.
+  - Firewall: objetos, zonas, reglas de seguridad y NAT de cada `vsys`, más la red del equipo (`devices/entry/network`).
+  - Panorama: objetos y reglas `pre-rulebase` y `post-rulebase` de `shared` y de cada device-group. La red sale del template elegido (`template/entry/config`).
 - **CLI en formato `set`**: salida de `show` en modo configuración tras `set cli config-output-format set`.
 
 ### Comportamiento en modo fichero
 
 - El inventario y la generación de CLI son los mismos que por SSH.
 - Aplicar, commit y push están desactivados en la interfaz y el backend los rechaza con `403`.
-- El fichero se procesa en memoria. No se escribe en disco ni en los logs, y solo se conservan los campos del inventario; hashes, claves y el resto de la configuración se descartan.
+- El fichero se procesa en memoria. No se escribe en disco ni en los logs, y solo se conservan los campos del inventario; hashes, claves precompartidas, certificados y el resto de secretos se descartan.
 - El CLI generado en este modo aparece en **Historial** mientras el fichero siga cargado y no se guarda en SQLite.
 - Al cerrar el fichero, cargar otro, conectar por SSH o reiniciar la aplicación, se descarta. Solo hay una configuración activa a la vez.
 - Se rechaza cualquier XML con `DOCTYPE` o `ENTITY` para evitar XXE y expansión de entidades.
@@ -110,9 +111,24 @@ Tests:
 pytest
 ```
 
+## Inventario de red
+
+Además de objetos y políticas, el inventario recoge lo necesario para revisar o migrar la red:
+
+- **Zonas**: tipo (`layer3`, `layer2`, `virtual-wire`, `tap`, `tunnel`), interfaces, perfil de protección, log y User-ID.
+- **Interfaces**: ethernet, aggregate-ethernet (con miembros), loopback, tunnel, vlan y subinterfaces. Modo, IP, zona, virtual router, perfil de gestión, MTU, enlace, comentario y pertenencia a un agregado.
+- **Virtual routers**: interfaces, rutas estáticas (destino, next hop, interfaz, métrica, distancia administrativa) y resumen BGP/OSPF si existe.
+- **IPSec**: gateways IKE (peer, interfaz/IP local, perfil crypto y tipo de autenticación), perfiles IKE/IPSec, túneles (interfaz, gateway, proxy IDs, monitor) e interfaces de túnel.
+- **Perfiles de red**: gestión de interfaz, protección de zona, monitorización y perfiles SD-WAN.
+- **SD-WAN**: perfil aplicado a ethernet o aggregate-ethernet, link tag, link type y ancho de banda de subida/bajada.
+
+Por SSH, en un firewall se lee `show network …` y `show zone`. En Panorama la red vive en templates: `show template <nombre> config network …` y `show template <nombre> config vsys vsys1 zone …`. El selector **Template** del inventario elige cuál se muestra, igual que el device-group elige la política.
+
+Si la autenticación IKE usa clave precompartida, el inventario guarda solo el tipo `pre-shared-key`. No se recogen claves, passwords, claves privadas, contenido de certificados, comunidades SNMP ni hashes.
+
 ## Fuera de esta versión
 
 - API XML/REST de PAN-OS
-- Routing, VPN, HA, templates
+- HA
 - Cambios masivos a muchos firewalls a la vez
 - Commit automático sin confirmación

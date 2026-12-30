@@ -8,7 +8,167 @@
   <shared/>
   <devices>
     <entry name="localhost.localdomain">
-      <network><interface><ethernet><entry name="ethernet1/1"/></ethernet></interface></network>
+      <network>
+        <interface>
+          <ethernet>
+            <entry name="ethernet1/1">
+              <layer3>
+                <ip><entry name="203.0.113.1/24"/></ip>
+                <mtu>1500</mtu>
+                <interface-management-profile>MGMT-PING</interface-management-profile>
+                <sdwan-link-settings>
+                  <enable>yes</enable>
+                  <sdwan-interface-profile>SDWAN-INET</sdwan-interface-profile>
+                </sdwan-link-settings>
+              </layer3>
+              <comment>WAN</comment>
+              <link-speed>auto</link-speed>
+              <link-duplex>auto</link-duplex>
+              <link-state>auto</link-state>
+            </entry>
+            <entry name="ethernet1/2">
+              <layer3>
+                <ip><entry name="10.0.0.1/24"/></ip>
+                <units>
+                  <entry name="ethernet1/2.100">
+                    <tag>100</tag>
+                    <ip><entry name="10.0.100.1/24"/></ip>
+                    <comment>VLAN-100</comment>
+                  </entry>
+                </units>
+              </layer3>
+              <comment>LAN</comment>
+            </entry>
+            <entry name="ethernet1/3"><layer3><ip><entry name="10.0.20.1/24"/></ip></layer3></entry>
+            <entry name="ethernet1/4"><aggregate-group>ae1</aggregate-group></entry>
+          </ethernet>
+          <aggregate-ethernet>
+            <entry name="ae1"><layer3><ip><entry name="10.0.30.1/24"/></ip></layer3><comment>LAG-LAN</comment></entry>
+          </aggregate-ethernet>
+          <loopback><units><entry name="loopback.1"><ip><entry name="10.255.0.1/32"/></ip></entry></units></loopback>
+          <tunnel><units><entry name="tunnel.1"><ip><entry name="10.255.1.1/30"/></ip><comment>IPSec-HQ</comment></entry></units></tunnel>
+          <vlan><units><entry name="vlan.10"><ip><entry name="10.0.0.254/24"/></ip><comment>VLAN-usuarios</comment></entry></units></vlan>
+        </interface>
+        <virtual-router>
+          <entry name="default">
+            <interface>
+              <member>ethernet1/1</member>
+              <member>ethernet1/2</member>
+              <member>tunnel.1</member>
+            </interface>
+            <routing-table>
+              <ip>
+                <static-route>
+                  <entry name="default">
+                    <destination>0.0.0.0/0</destination>
+                    <nexthop><ip-address>203.0.113.254</ip-address></nexthop>
+                    <interface>ethernet1/1</interface>
+                    <metric>10</metric>
+                    <admin-dist>10</admin-dist>
+                  </entry>
+                </static-route>
+              </ip>
+            </routing-table>
+            <protocol>
+              <bgp>
+                <enable>yes</enable>
+                <router-id>10.255.0.1</router-id>
+                <local-as>65000</local-as>
+                <peer-group>
+                  <entry name="IBGP">
+                    <peer>
+                      <entry name="PEER-HQ">
+                        <peer-address><ip>198.51.100.1</ip></peer-address>
+                        <peer-as>65001</peer-as>
+                      </entry>
+                    </peer>
+                  </entry>
+                </peer-group>
+              </bgp>
+              <ospf>
+                <enable>yes</enable>
+                <router-id>10.255.0.1</router-id>
+                <area>
+                  <entry name="0.0.0.0">
+                    <interface><entry name="ethernet1/2"/></interface>
+                  </entry>
+                </area>
+              </ospf>
+            </protocol>
+          </entry>
+        </virtual-router>
+        <ike>
+          <crypto-profiles>
+            <ike-crypto-profiles>
+              <entry name="IKE-AES">
+                <encryption><member>aes-256-cbc</member></encryption>
+                <hash><member>sha256</member></hash>
+                <dh-group><member>group14</member></dh-group>
+                <lifetime><hours>8</hours></lifetime>
+              </entry>
+            </ike-crypto-profiles>
+            <ipsec-crypto-profiles>
+              <entry name="IPSEC-AES">
+                <esp>
+                  <encryption><member>aes-256-cbc</member></encryption>
+                  <authentication><member>sha256</member></authentication>
+                </esp>
+                <dh-group>group14</dh-group>
+                <lifetime><hours>1</hours></lifetime>
+              </entry>
+            </ipsec-crypto-profiles>
+          </crypto-profiles>
+          <gateway>
+            <entry name="GW-HQ">
+              <peer-address><ip>198.51.100.1</ip></peer-address>
+              <local-address><interface>ethernet1/1</interface><ip>203.0.113.1/24</ip></local-address>
+              <authentication><pre-shared-key><key>SYNTHETIC-PSK-MARKER</key></pre-shared-key></authentication>
+              <protocol><ikev2><ike-crypto-profile>IKE-AES</ike-crypto-profile></ikev2></protocol>
+            </entry>
+          </gateway>
+        </ike>
+        <tunnel>
+          <ipsec>
+            <entry name="IPSEC-HQ">
+              <tunnel-interface>tunnel.1</tunnel-interface>
+              <auto-key>
+                <ike-gateway><entry name="GW-HQ"/></ike-gateway>
+                <ipsec-crypto-profile>IPSEC-AES</ipsec-crypto-profile>
+                <proxy-id>
+                  <entry name="PROXY-HQ">
+                    <local>10.0.0.0/24</local>
+                    <remote>10.20.20.0/24</remote>
+                  </entry>
+                </proxy-id>
+              </auto-key>
+              <tunnel-monitor>
+                <enable>yes</enable>
+                <destination-ip>10.20.20.1</destination-ip>
+                <tunnel-monitor-profile>default</tunnel-monitor-profile>
+              </tunnel-monitor>
+            </entry>
+          </ipsec>
+        </tunnel>
+        <profiles>
+          <interface-management-profile>
+            <entry name="MGMT-PING"><ping>yes</ping><https>yes</https><ssh>yes</ssh></entry>
+          </interface-management-profile>
+          <zone-protection-profile>
+            <entry name="ZP-Default"><flood><tcp-syn><enable>yes</enable></tcp-syn></flood></entry>
+          </zone-protection-profile>
+          <monitor-profile>
+            <entry name="default"><interval>3</interval><threshold>5</threshold><action>wait-recover</action></entry>
+          </monitor-profile>
+          <sdwan-interface-profile>
+            <entry name="SDWAN-INET">
+              <link-tag>INET</link-tag>
+              <link-type>ADSL/DSL</link-type>
+              <maximum-download>100</maximum-download>
+              <maximum-upload>20</maximum-upload>
+            </entry>
+          </sdwan-interface-profile>
+        </profiles>
+      </network>
       <deviceconfig>
         <system>
           <hostname>fw-sintetico</hostname>
@@ -18,9 +178,16 @@
       <vsys>
         <entry name="vsys1">
           <zone>
-            <entry name="trust"><network><layer3><member>ethernet1/2</member></layer3></network></entry>
+            <entry name="trust">
+              <network>
+                <layer3><member>ethernet1/2</member></layer3>
+                <zone-protection-profile>ZP-Default</zone-protection-profile>
+                <log-setting>default</log-setting>
+              </network>
+              <enable-user-identification>yes</enable-user-identification>
+            </entry>
             <entry name="untrust"><network><layer3><member>ethernet1/1</member></layer3></network></entry>
-            <entry name="dmz"/>
+            <entry name="dmz"><network><layer3><member>ethernet1/3</member></layer3></network></entry>
           </zone>
           <address>
             <entry name="WEB-01">

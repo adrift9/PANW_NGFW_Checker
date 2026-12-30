@@ -10,6 +10,7 @@ from app.parsers.set_config import (
     parse_device_groups,
     parse_set_config,
     parse_system_info,
+    parse_templates,
     parse_vsys_list,
 )
 
@@ -32,6 +33,7 @@ class LivePanosSession:
         self.system_info: dict[str, str] = {}
         self.vsys: list[str] = []
         self.device_groups: list[str] = []
+        self.templates: list[str] = []
 
     def connect(self) -> dict[str, Any]:
         try:
@@ -58,6 +60,18 @@ class LivePanosSession:
         self.kind = detected
         if self.kind == "panorama":
             self.device_groups = parse_device_groups(self._op("show devicegroups name"))
+            try:
+                self.templates = parse_templates(self._op("show templates name"))
+            except Exception:  # noqa: BLE001
+                self.templates = []
+            if not self.templates:
+                try:
+                    self._enter_config()
+                    self.templates = parse_templates(self._config("show template"))
+                except Exception:  # noqa: BLE001
+                    self.templates = []
+                finally:
+                    self._exit_config()
             self.vsys = []
         else:
             try:
@@ -81,6 +95,8 @@ class LivePanosSession:
             "system": self.system_info,
             "vsys": self.vsys,
             "device_groups": self.device_groups,
+            "templates": self.templates,
+            "default_template": self.templates[0] if self.templates else "",
             "multi_vsys": len(self.vsys) > 1,
             "mock": False,
         }
@@ -92,9 +108,11 @@ class LivePanosSession:
         location: str = "local",
         device_group: str | None = None,
         rulebase: str = "rulebase",
+        template: str | None = None,
     ) -> dict[str, Any]:
         self._ensure()
-        commands = self._show_commands(vsys, location, device_group, rulebase)
+        selected = self._resolve_template(template)
+        commands = self._show_commands(vsys, location, device_group, rulebase, selected)
         chunks: list[str] = []
         self._enter_config()
         try:
@@ -108,10 +126,23 @@ class LivePanosSession:
             "location": location,
             "device_group": device_group,
             "rulebase": rulebase,
+            "template": selected,
         }
         inventory["system"] = self.system_info
         inventory["kind"] = self.kind
+        inventory["templates"] = list(self.templates)
         return inventory
+
+    def _resolve_template(self, template: str | None) -> str | None:
+        if self.kind != "panorama":
+            return None
+        if not self.templates:
+            return template
+        if template:
+            if template not in self.templates:
+                raise RuntimeError("Ese template no existe en Panorama")
+            return template
+        return self.templates[0]
 
     def apply_commands(self, commands: list[str]) -> str:
         self._ensure()
@@ -158,6 +189,7 @@ class LivePanosSession:
         location: str,
         device_group: str | None,
         rulebase: str,
+        template: str | None = None,
     ) -> list[str]:
         if self.kind == "panorama":
             if location == "shared":
@@ -167,7 +199,7 @@ class LivePanosSession:
                     raise RuntimeError("Selecciona un device-group")
                 prefix = f"device-group {device_group}"
             rb = rulebase if rulebase != "rulebase" else "pre-rulebase"
-            return [
+            commands = [
                 f"show {prefix} address",
                 f"show {prefix} address-group",
                 f"show {prefix} service",
@@ -175,6 +207,10 @@ class LivePanosSession:
                 f"show {prefix} {rb} security rules",
                 f"show {prefix} {rb} nat rules",
             ]
+            if template:
+                commands.extend(_panorama_network_shows(template))
+            return commands
+        network = _firewall_network_shows()
         if vsys and len(self.vsys) > 1:
             prefix = f"vsys {vsys}"
             return [
@@ -185,6 +221,7 @@ class LivePanosSession:
                 f"show {prefix} zone",
                 f"show {prefix} rulebase security rules",
                 f"show {prefix} rulebase nat rules",
+                *network,
             ]
         return [
             "show address",
@@ -194,6 +231,7 @@ class LivePanosSession:
             "show zone",
             "show rulebase security rules",
             "show rulebase nat rules",
+            *network,
         ]
 
     def _enter_config(self) -> None:
@@ -218,6 +256,30 @@ class LivePanosSession:
     def _ensure(self) -> None:
         if self._conn is None:
             raise RuntimeError("No hay sesión SSH activa")
+
+
+def _firewall_network_shows() -> list[str]:
+    return [
+        "show network interface",
+        "show network virtual-router",
+        "show network ike gateway",
+        "show network ike crypto-profiles",
+        "show network tunnel",
+        "show network profiles",
+    ]
+
+
+def _panorama_network_shows(template: str) -> list[str]:
+    prefix = f"template {template} config"
+    return [
+        f"show {prefix} network interface",
+        f"show {prefix} network virtual-router",
+        f"show {prefix} network ike gateway",
+        f"show {prefix} network ike crypto-profiles",
+        f"show {prefix} network tunnel",
+        f"show {prefix} network profiles",
+        f"show {prefix} vsys vsys1 zone",
+    ]
 
 
 def _looks_like_error(output: str) -> bool:

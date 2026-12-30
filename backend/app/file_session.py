@@ -8,6 +8,7 @@ from typing import Any
 
 from app.models import ChangeContext
 from app.parsers.config_file import PANORAMA_RULEBASES, ParsedConfig
+from app.parsers.network import NETWORK_BUCKETS
 from app.parsers.set_config import empty_inventory
 
 READ_ONLY_MESSAGE = (
@@ -16,9 +17,18 @@ READ_ONLY_MESSAGE = (
 )
 MAX_JOBS = 100
 BUCKETS = ("addresses", "address_groups", "services", "service_groups", "security_rules", "nat_rules")
+NETWORK_COUNT_BUCKETS = (
+    "zone_details", "interfaces", "virtual_routers", "ipsec_tunnels", "ike_gateways", "sdwan_interfaces",
+)
 
 # Negative ids never collide with the jobs stored in SQLite.
 _job_ids = itertools.count(-1, -1)
+
+
+def _merge_network(target: dict[str, Any], source: dict[str, Any]) -> None:
+    target["zones"] = sorted({*(target.get("zones") or []), *(source.get("zones") or [])})
+    for bucket in NETWORK_BUCKETS:
+        target[bucket] = source.get(bucket) or {}
 
 
 class FileConfigSession:
@@ -33,21 +43,31 @@ class FileConfigSession:
         self.jobs: list[dict[str, Any]] = []
 
     def connect(self) -> dict[str, Any]:
-        totals = dict.fromkeys(BUCKETS, 0)
-        for buckets in self.config.scopes.values():
+        totals = dict.fromkeys((*BUCKETS, *NETWORK_COUNT_BUCKETS), 0)
+        for scope, buckets in self.config.scopes.items():
+            if self.kind == "panorama" and scope.startswith("tpl:"):
+                inventory = buckets.get("") or empty_inventory()
+                for bucket in NETWORK_COUNT_BUCKETS:
+                    totals[bucket] += len(inventory.get(bucket) or {})
+                continue
             for inventory in buckets.values():
                 for bucket in BUCKETS:
                     totals[bucket] += len(inventory[bucket])
+                if self.kind != "panorama":
+                    for bucket in NETWORK_COUNT_BUCKETS:
+                        totals[bucket] += len(inventory.get(bucket) or {})
         default_scope = next(iter(self.config.scopes), "")
         if self.kind == "panorama":
             filled = [
                 scope for scope, buckets in self.config.scopes.items()
-                if any(inventory[bucket] for inventory in buckets.values() for bucket in BUCKETS)
+                if not scope.startswith("tpl:")
+                and any(inventory[bucket] for inventory in buckets.values() for bucket in BUCKETS)
             ]
             default_scope = filled[0] if filled else "shared"
         return {
             "source": self.source,
             "default_scope": default_scope,
+            "default_template": self.config.templates[0] if self.config.templates else "",
             "read_only": True,
             "filename": self.filename,
             "format": self.config.format,
@@ -57,6 +77,7 @@ class FileConfigSession:
             "system": self.config.system,
             "vsys": self.config.vsys,
             "device_groups": self.config.device_groups,
+            "templates": self.config.templates,
             "multi_vsys": self.config.multi_vsys,
             "mock": False,
             "totals": totals,
@@ -73,6 +94,7 @@ class FileConfigSession:
         location: str = "local",
         device_group: str | None = None,
         rulebase: str = "rulebase",
+        template: str | None = None,
     ) -> ChangeContext:
         if self.kind == "panorama":
             if rulebase == "rulebase":
@@ -108,8 +130,10 @@ class FileConfigSession:
         location: str = "local",
         device_group: str | None = None,
         rulebase: str = "rulebase",
+        template: str | None = None,
     ) -> dict[str, Any]:
         context = self.resolve_context(vsys, location, device_group, rulebase)
+        selected_template = self._resolve_template(template)
         if self.kind == "panorama":
             scope = "shared" if context.location == "shared" else f"dg:{context.device_group}"
             buckets = self.config.scopes.get(scope, {})
@@ -117,6 +141,9 @@ class FileConfigSession:
             rules = buckets.get(context.rulebase) or empty_inventory()
             inventory = {**objects, "security_rules": rules["security_rules"], "nat_rules": rules["nat_rules"]}
             inventory["zones"] = sorted({*objects["zones"], *rules["zones"]})
+            if selected_template:
+                network = self.config.scopes.get(f"tpl:{selected_template}", {}).get("") or empty_inventory()
+                _merge_network(inventory, network)
         else:
             inventory = dict(self.config.scopes.get(context.vsys, {}).get("") or empty_inventory())
         inventory["context"] = {
@@ -124,11 +151,24 @@ class FileConfigSession:
             "location": context.location,
             "device_group": context.device_group,
             "rulebase": context.rulebase,
+            "template": selected_template,
         }
         inventory["system"] = self.config.system
         inventory["kind"] = self.kind
         inventory["source"] = self.source
+        inventory["templates"] = list(self.config.templates)
         return inventory
+
+    def _resolve_template(self, template: str | None) -> str | None:
+        if self.kind != "panorama":
+            return None
+        if not self.config.templates:
+            return None
+        if template:
+            if template not in self.config.templates:
+                raise ValueError("Ese template no existe en el fichero cargado")
+            return template
+        return self.config.templates[0]
 
     def add_job(self, **fields: Any) -> dict[str, Any]:
         now = datetime.now(timezone.utc).isoformat()

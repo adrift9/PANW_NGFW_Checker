@@ -101,6 +101,8 @@ def test_panorama_xml_scopes():
     assert list(dg_post["security_rules"]) == ["Deny-Sucursal"]
     assert dg_post["nat_rules"] == {}
     assert "IGNORED-TPL" not in repr(session.config)
+    assert summary["templates"] == ["TPL-Base"]
+    assert "SYNTHETIC-PSK-MARKER" not in repr(session.config)
 
 
 def test_multi_vsys_and_api_wrapper():
