@@ -169,6 +169,7 @@ class FileConfigSession:
         device_group: str | None = None,
         rulebase: str = "rulebase",
         template: str | None = None,
+        prepare=None,
     ) -> dict[str, Any]:
         selected = self._resolve_template(template)
         parts: list[tuple[list[str], list[str]]] = []
@@ -182,6 +183,7 @@ class FileConfigSession:
                 context = self.resolve_context(vsys, location, device_group, rulebase)
                 targets = [(context.location, context.device_group)]
             include_network = True
+            extra_warnings: list[str] = []
             for loc, group in targets:
                 pre = self.fetch_inventory(
                     location=loc, device_group=group, rulebase="pre-rulebase", template=selected
@@ -189,6 +191,25 @@ class FileConfigSession:
                 post = self.fetch_inventory(
                     location=loc, device_group=group, rulebase="post-rulebase", template=selected
                 )
+                if prepare is not None:
+                    pre, pre_warns = prepare(
+                        pre,
+                        kind="panorama",
+                        location=loc,
+                        device_group=group,
+                        rulebase="pre-rulebase",
+                        template=selected,
+                    )
+                    post, post_warns = prepare(
+                        post,
+                        kind="panorama",
+                        location=loc,
+                        device_group=group,
+                        rulebase="post-rulebase",
+                        template=selected,
+                    )
+                    extra_warnings.extend(pre_warns)
+                    extra_warnings.extend(post_warns)
                 parts.append(
                     export_from_inventory(
                         pre,
@@ -207,8 +228,17 @@ class FileConfigSession:
                 context = self.resolve_context(vsys, location, device_group, rulebase)
                 names = [context.vsys or "vsys1"]
             include_network = True
+            extra_warnings = []
             for name in names:
                 inventory = self.fetch_inventory(vsys=name)
+                if prepare is not None:
+                    inventory, warns = prepare(
+                        inventory,
+                        kind="firewall",
+                        vsys=name,
+                        rulebase="rulebase",
+                    )
+                    extra_warnings.extend(warns)
                 parts.append(
                     export_from_inventory(
                         inventory,
@@ -220,6 +250,9 @@ class FileConfigSession:
                 )
                 include_network = False
         commands, warnings = merge_exports(parts)
+        for warning in extra_warnings:
+            if warning not in warnings:
+                warnings.append(warning)
         if self.source == "file":
             warnings.insert(
                 0,

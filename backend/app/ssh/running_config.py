@@ -465,6 +465,7 @@ class RunningConfigImportMixin:
         device_group: str | None = None,
         rulebase: str = "rulebase",
         template: str | None = None,
+        prepare=None,
     ) -> dict[str, Any]:
         imported = self.refresh_running_config()
         payload = imported.export_set(
@@ -474,6 +475,7 @@ class RunningConfigImportMixin:
             device_group=device_group,
             rulebase=rulebase,
             template=template,
+            prepare=prepare,
         )
         payload["source"] = "ssh"
         payload["system"] = self.system_info

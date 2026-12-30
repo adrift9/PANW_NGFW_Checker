@@ -34,6 +34,7 @@ class PanosSession(Protocol):
         device_group: str | None = None,
         rulebase: str = "rulebase",
         template: str | None = None,
+        prepare=None,
     ) -> dict[str, Any]:
         ...
 

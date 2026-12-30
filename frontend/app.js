@@ -11,14 +11,14 @@ const state = {
 
 const titles = {
   connections: ["Conexiones", "Elige cómo cargar la configuración: por SSH o desde un fichero."],
-  inventory: ["Inventario", "Objetos, políticas, NAT y red leídos de la running-config."],
+  inventory: ["Inventario", "Objetos, políticas, NAT y red. Puedes editar un borrador local y elegir qué exportar."],
   changes: ["Cambios", "Genera instrucciones CLI a partir de un formulario."],
   review: ["Revisión", "Aplica al candidate, haz commit y, en Panorama, push."],
   history: ["Historial", "Operaciones locales sin passwords."],
 };
 
 const fileSubtitles = {
-  inventory: "Objetos, políticas, NAT y red leídos del fichero.",
+  inventory: "Objetos, políticas, NAT y red leídos del fichero. El borrador no modifica el fichero original.",
   review: "Revisa y copia los comandos generados.",
   history: "El CLI generado en modo fichero solo se conserva mientras el fichero siga cargado.",
 };
@@ -206,6 +206,8 @@ function resetWorkspace() {
   $("export-panel").classList.add("hidden");
   $("export-preview").textContent = "";
   $("export-warnings").innerHTML = "";
+  $("draft-banner").classList.add("hidden");
+  $("draft-banner").textContent = "";
   [
     "table-addresses", "table-services", "table-security", "table-nat",
     "table-zones", "table-interfaces", "table-virtual-routers", "table-static-routes",
@@ -301,13 +303,68 @@ function matches(text, query) {
   return !query || String(text).toLowerCase().includes(query);
 }
 
+function draftState() {
+  return (state.inventory && state.inventory.draft) || { selected: {}, modified: [], notice: "", dirty: false };
+}
+
+function itemSelected(id) {
+  const selected = draftState().selected || {};
+  return selected[id] !== false;
+}
+
+function itemModified(id) {
+  return (draftState().modified || []).includes(id);
+}
+
+function selectCell(id) {
+  return `<input type="checkbox" data-select-id="${esc(id)}" ${itemSelected(id) ? "checked" : ""} aria-label="Incluir en el export SET" />`;
+}
+
+function modifiedMark(id) {
+  return itemModified(id) ? `<span class="modified-pill">Modificado</span>` : "";
+}
+
+function rowClass(id) {
+  return `${itemSelected(id) ? "" : "excluded"} ${itemModified(id) ? "modified" : ""}`.trim();
+}
+
+function renderDraftBanner() {
+  const draft = draftState();
+  const banner = $("draft-banner");
+  if (!state.inventory) {
+    banner.classList.add("hidden");
+    banner.textContent = "";
+    return;
+  }
+  const parts = [
+    "Borrador local de la sesión: los cambios no se escriben en el firewall, Panorama ni el fichero original.",
+    "Por defecto todo lo reconocido está seleccionado para el export SET.",
+  ];
+  if (draft.notice) parts.unshift(draft.notice);
+  if ((draft.modified || []).length) parts.push(`Elementos modificados: ${draft.modified.length}.`);
+  if ((draft.deselected || []).length) parts.push(`Elementos fuera del export: ${draft.deselected.length}.`);
+  banner.textContent = parts.join(" ");
+  banner.classList.remove("hidden");
+}
+
 function renderTable(rows, columns) {
   if (!rows.length) return `<p class="muted">Sin datos.</p>`;
   const head = columns.map((col) => `<th>${col.label}</th>`).join("");
   const body = rows
-    .map((row) => `<tr>${columns.map((col) => `<td>${esc(col.value(row))}</td>`).join("")}</tr>`)
+    .map((row) => {
+      const id = row._id || "";
+      return `<tr class="${rowClass(id)}">${columns.map((col) => `<td>${col.html ? col.html(row) : esc(col.value(row))}</td>`).join("")}</tr>`;
+    })
     .join("");
   return `<table><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table>`;
+}
+
+function editNameCell(kind, name) {
+  return `<input class="edit-input" data-edit-name="${esc(kind)}" data-original="${esc(name)}" value="${esc(name)}" />${modifiedMark(`${kind}:${name}`)}`;
+}
+
+function saveButton(kind, name) {
+  return `<button class="secondary save-edit" type="button" data-save-kind="${esc(kind)}" data-save-name="${esc(name)}">Guardar</button>`;
 }
 
 function renderInventory() {
@@ -335,31 +392,40 @@ function renderInventory() {
   `;
   }
 
+  renderDraftBanner();
+
   const addresses = Object.values(inventory.addresses || {}).filter((item) =>
     matches(`${item.name} ${item.value || ""} ${item.type || ""}`, query)
-  );
+  ).map((item) => ({ ...item, _id: `address:${item.name}` }));
   $("table-addresses").innerHTML = renderTable(addresses, [
-    { label: "Nombre", value: (row) => row.name },
+    { label: "Exportar", html: (row) => selectCell(row._id) },
+    { label: "Nombre", html: (row) => editNameCell("address", row.name) },
     { label: "Tipo", value: (row) => row.type || "" },
-    { label: "Valor", value: (row) => row.value || "" },
+    { label: "Valor", html: (row) => `<input class="edit-input" data-edit-value="${esc(row.name)}" value="${esc(row.value || "")}" />` },
+    { label: "", html: (row) => saveButton("address", row.name) },
   ]);
 
   const extras = [
-    ...Object.values(inventory.address_groups || {}).map((item) => ({ ...item, kind: "address-group", detail: (item.static || []).join(", ") || [].concat(item.dynamic || []).join(" ") })),
-    ...Object.values(inventory.services || {}).map((item) => ({ ...item, kind: "service", detail: `${item.protocol || ""}/${item.port || ""}` })),
-    ...Object.values(inventory.service_groups || {}).map((item) => ({ ...item, kind: "service-group", detail: (item.members || []).join(", ") })),
+    ...Object.values(inventory.address_groups || {}).map((item) => ({ ...item, kind: "address-group", detail: (item.static || []).join(", ") || [].concat(item.dynamic || []).join(" "), _id: `address-group:${item.name}` })),
+    ...Object.values(inventory.services || {}).map((item) => ({ ...item, kind: "service", detail: `${item.protocol || ""}/${item.port || ""}`, _id: `service:${item.name}` })),
+    ...Object.values(inventory.service_groups || {}).map((item) => ({ ...item, kind: "service-group", detail: (item.members || []).join(", "), _id: `service-group:${item.name}` })),
   ].filter((item) => matches(`${item.name} ${item.kind} ${item.detail}`, query));
   $("table-services").innerHTML = renderTable(extras, [
-    { label: "Nombre", value: (row) => row.name },
+    { label: "Exportar", html: (row) => `<input type="checkbox" data-select-id="${esc(row._id)}" ${itemSelected(row._id) ? "checked" : ""} aria-label="Incluir en el export SET" />` },
+    { label: "Nombre", html: (row) => editNameCell(row.kind, row.name) },
     { label: "Tipo", value: (row) => row.kind },
-    { label: "Detalle", value: (row) => row.detail },
+    { label: "Detalle", html: (row) => row.kind === "service"
+      ? esc(row.detail)
+      : `<input class="edit-input" data-edit-members="${esc(row.kind)}" data-original="${esc(row.name)}" value="${esc(row.detail)}" />` },
+    { label: "", html: (row) => saveButton(row.kind, row.name) },
   ]);
 
   const security = Object.values(inventory.security_rules || {}).filter((item) =>
     matches(JSON.stringify(item), query)
-  );
+  ).map((item) => ({ ...item, _id: `security-rule:${item.name}` }));
   $("table-security").innerHTML = renderTable(security, [
-    { label: "Regla", value: (row) => row.name },
+    { label: "Exportar", html: (row) => `<input type="checkbox" data-select-id="${esc(row._id)}" ${itemSelected(row._id) ? "checked" : ""} aria-label="Incluir en el export SET" />` },
+    { label: "Regla", html: (row) => `${esc(row.name)}${modifiedMark(row._id)}` },
     { label: "From", value: (row) => (row.from || []).join(", ") },
     { label: "To", value: (row) => (row.to || []).join(", ") },
     { label: "Source", value: (row) => (row.source || []).join(", ") },
@@ -368,9 +434,11 @@ function renderInventory() {
     { label: "Action", value: (row) => row.action || "" },
   ]);
 
-  const nat = Object.values(inventory.nat_rules || {}).filter((item) => matches(JSON.stringify(item), query));
+  const nat = Object.values(inventory.nat_rules || {}).filter((item) => matches(JSON.stringify(item), query))
+    .map((item) => ({ ...item, _id: `nat-rule:${item.name}` }));
   $("table-nat").innerHTML = renderTable(nat, [
-    { label: "Regla", value: (row) => row.name },
+    { label: "Exportar", html: (row) => `<input type="checkbox" data-select-id="${esc(row._id)}" ${itemSelected(row._id) ? "checked" : ""} aria-label="Incluir en el export SET" />` },
+    { label: "Regla", html: (row) => `${esc(row.name)}${modifiedMark(row._id)}` },
     { label: "From", value: (row) => (row.from || []).join(", ") },
     { label: "To", value: (row) => (row.to || []).join(", ") },
     { label: "Destination", value: (row) => (row.destination || []).join(", ") },
@@ -380,21 +448,24 @@ function renderInventory() {
   const join = (value) => (Array.isArray(value) ? value.join(", ") : value || "");
   const zoneRows = Object.values(inventory.zone_details || {}).filter((item) =>
     matches(`${item.name} ${item.type || ""} ${join(item.interfaces)} ${item.zone_protection_profile || ""} ${item.log_setting || ""} ${item.user_id || ""}`, query)
-  );
+  ).map((item) => ({ ...item, _id: `zone:${item.name}` }));
   $("table-zones").innerHTML = renderTable(zoneRows, [
-    { label: "Zona", value: (row) => row.name },
+    { label: "Exportar", html: (row) => `<input type="checkbox" data-select-id="${esc(row._id)}" ${itemSelected(row._id) ? "checked" : ""} aria-label="Incluir en el export SET" />` },
+    { label: "Zona", html: (row) => editNameCell("zone", row.name) },
     { label: "Tipo", value: (row) => row.type || "" },
-    { label: "Interfaces", value: (row) => join(row.interfaces) },
+    { label: "Interfaces", html: (row) => `<input class="edit-input" data-edit-interfaces="${esc(row.name)}" value="${esc(join(row.interfaces))}" />` },
     { label: "Protección", value: (row) => row.zone_protection_profile || "" },
     { label: "Log", value: (row) => row.log_setting || "" },
     { label: "User-ID", value: (row) => row.user_id || "" },
+    { label: "", html: (row) => saveButton("zone", row.name) },
   ]);
 
   const interfaces = Object.values(inventory.interfaces || {}).filter((item) =>
     matches(`${item.name} ${item.kind || ""} ${item.mode || ""} ${join(item.ip)} ${item.zone || ""} ${item.virtual_router || ""} ${item.comment || ""} ${item.aggregate || ""} ${join(item.members)}`, query)
-  );
+  ).map((item) => ({ ...item, _id: `interface:${item.name}` }));
   $("table-interfaces").innerHTML = renderTable(interfaces, [
-    { label: "Interfaz", value: (row) => row.name },
+    { label: "Exportar", html: (row) => `<input type="checkbox" data-select-id="${esc(row._id)}" ${itemSelected(row._id) ? "checked" : ""} aria-label="Incluir en el export SET" />` },
+    { label: "Interfaz", html: (row) => editNameCell("interface", row.name) },
     { label: "Tipo", value: (row) => row.kind || "" },
     { label: "Modo", value: (row) => row.mode || "" },
     { label: "IP", value: (row) => join(row.ip) },
@@ -405,13 +476,15 @@ function renderInventory() {
     { label: "Enlace", value: (row) => [row.link_speed, row.link_duplex, row.link_state].filter(Boolean).join(" / ") },
     { label: "Agregado", value: (row) => row.aggregate || join(row.members) },
     { label: "Comentario", value: (row) => row.comment || "" },
+    { label: "", html: (row) => saveButton("interface", row.name) },
   ]);
 
   const routers = Object.values(inventory.virtual_routers || {}).filter((item) =>
     matches(`${item.name} ${join(item.interfaces)} ${(item.bgp && item.bgp.router_id) || ""} ${(item.ospf && item.ospf.router_id) || ""}`, query)
-  );
+  ).map((item) => ({ ...item, _id: `virtual-router:${item.name}` }));
   $("table-virtual-routers").innerHTML = renderTable(routers, [
-    { label: "Virtual router", value: (row) => row.name },
+    { label: "Exportar", html: (row) => `<input type="checkbox" data-select-id="${esc(row._id)}" ${itemSelected(row._id) ? "checked" : ""} aria-label="Incluir en el export SET" />` },
+    { label: "Virtual router", html: (row) => `${esc(row.name)}${modifiedMark(row._id)}` },
     { label: "Interfaces", value: (row) => join(row.interfaces) },
     { label: "BGP router-id / AS", value: (row) => row.bgp ? `${row.bgp.router_id || ""} / ${row.bgp.local_as || ""}` : "" },
     { label: "OSPF router-id", value: (row) => (row.ospf && row.ospf.router_id) || "" },
@@ -419,9 +492,10 @@ function renderInventory() {
 
   const routes = Object.values(inventory.static_routes || {}).filter((item) =>
     matches(`${item.name} ${item.virtual_router || ""} ${item.destination || ""} ${item.nexthop || ""} ${item.interface || ""}`, query)
-  );
+  ).map((item) => ({ ...item, _id: `static-route:${item.virtual_router || ""}:${item.name}` }));
   $("table-static-routes").innerHTML = renderTable(routes, [
-    { label: "Ruta", value: (row) => row.name },
+    { label: "Exportar", html: (row) => `<input type="checkbox" data-select-id="${esc(row._id)}" ${itemSelected(row._id) ? "checked" : ""} aria-label="Incluir en el export SET" />` },
+    { label: "Ruta", html: (row) => `${esc(row.name)}${modifiedMark(row._id)}` },
     { label: "VR", value: (row) => row.virtual_router || "" },
     { label: "Destino", value: (row) => row.destination || "" },
     { label: "Next hop", value: (row) => [row.nexthop_type, row.nexthop].filter(Boolean).join(" ") },
@@ -433,8 +507,9 @@ function renderInventory() {
 
   const bgp = Object.values(inventory.bgp_peers || {}).filter((item) =>
     matches(`${item.name} ${item.peer_address || ""} ${item.remote_as || ""} ${item.virtual_router || ""}`, query)
-  );
+  ).map((item) => ({ ...item, _id: `bgp:${item.virtual_router || ""}:${item.name}` }));
   $("table-bgp").innerHTML = renderTable(bgp, [
+    { label: "Exportar", html: (row) => `<input type="checkbox" data-select-id="${esc(row._id)}" ${itemSelected(row._id) ? "checked" : ""} aria-label="Incluir en el export SET" />` },
     { label: "Peer", value: (row) => row.name },
     { label: "VR", value: (row) => row.virtual_router || "" },
     { label: "Dirección", value: (row) => row.peer_address || "" },
@@ -444,8 +519,9 @@ function renderInventory() {
 
   const ospf = Object.values(inventory.ospf_areas || {}).filter((item) =>
     matches(`${item.name} ${item.virtual_router || ""} ${join(item.interfaces)}`, query)
-  );
+  ).map((item) => ({ ...item, _id: `ospf:${item.virtual_router || ""}:${item.name}` }));
   $("table-ospf").innerHTML = renderTable(ospf, [
+    { label: "Exportar", html: (row) => `<input type="checkbox" data-select-id="${esc(row._id)}" ${itemSelected(row._id) ? "checked" : ""} aria-label="Incluir en el export SET" />` },
     { label: "Área", value: (row) => row.name },
     { label: "VR", value: (row) => row.virtual_router || "" },
     { label: "Interfaces", value: (row) => join(row.interfaces) },
@@ -453,9 +529,10 @@ function renderInventory() {
 
   const ipsec = Object.values(inventory.ipsec_tunnels || {}).filter((item) =>
     matches(JSON.stringify(item), query)
-  );
+  ).map((item) => ({ ...item, _id: `ipsec:${item.name}` }));
   $("table-ipsec").innerHTML = renderTable(ipsec, [
-    { label: "Túnel", value: (row) => row.name },
+    { label: "Exportar", html: (row) => `<input type="checkbox" data-select-id="${esc(row._id)}" ${itemSelected(row._id) ? "checked" : ""} aria-label="Incluir en el export SET" />` },
+    { label: "Túnel", html: (row) => `${esc(row.name)}${modifiedMark(row._id)}` },
     { label: "Interfaz", value: (row) => row.tunnel_interface || "" },
     { label: "Gateway IKE", value: (row) => row.ike_gateway || "" },
     { label: "Perfil crypto", value: (row) => row.crypto_profile || "" },
@@ -465,9 +542,10 @@ function renderInventory() {
 
   const ike = Object.values(inventory.ike_gateways || {}).filter((item) =>
     matches(`${item.name} ${item.peer_address || ""} ${item.local_interface || ""} ${item.auth_type || ""}`, query)
-  );
+  ).map((item) => ({ ...item, _id: `ike:${item.name}` }));
   $("table-ike").innerHTML = renderTable(ike, [
-    { label: "Gateway", value: (row) => row.name },
+    { label: "Exportar", html: (row) => `<input type="checkbox" data-select-id="${esc(row._id)}" ${itemSelected(row._id) ? "checked" : ""} aria-label="Incluir en el export SET" />` },
+    { label: "Gateway", html: (row) => `${esc(row.name)}${modifiedMark(row._id)}` },
     { label: "Peer", value: (row) => row.peer_address || "" },
     { label: "Interfaz local", value: (row) => row.local_interface || "" },
     { label: "IP local", value: (row) => row.local_ip || "" },
@@ -477,40 +555,44 @@ function renderInventory() {
 
   const tunnelIfaces = Object.values(inventory.tunnel_interfaces || {}).filter((item) =>
     matches(`${item.name} ${join(item.ip)} ${item.zone || ""} ${item.comment || ""}`, query)
-  );
+  ).map((item) => ({ ...item, _id: `interface:${item.name}` }));
   $("table-tunnel-ifaces").innerHTML = renderTable(tunnelIfaces, [
-    { label: "Interfaz", value: (row) => row.name },
+    { label: "Exportar", html: (row) => `<input type="checkbox" data-select-id="${esc(row._id)}" ${itemSelected(row._id) ? "checked" : ""} aria-label="Incluir en el export SET" />` },
+    { label: "Interfaz", html: (row) => editNameCell("interface", row.name) },
     { label: "IP", value: (row) => join(row.ip) },
     { label: "Zona", value: (row) => row.zone || "" },
     { label: "VR", value: (row) => row.virtual_router || "" },
     { label: "Comentario", value: (row) => row.comment || "" },
+    { label: "", html: (row) => saveButton("interface", row.name) },
   ]);
 
   const profiles = [
-    ...Object.values(inventory.interface_mgmt_profiles || {}).map((item) => ({ ...item, kind: "interface-management", detail: join(item.services) })),
-    ...Object.values(inventory.zone_protection_profiles || {}).map((item) => ({ ...item, kind: "zone-protection", detail: join(item.flood) })),
-    ...Object.values(inventory.monitor_profiles || {}).map((item) => ({ ...item, kind: "monitor", detail: [item.interval, item.threshold, item.action].filter(Boolean).join(" / ") })),
-    ...Object.values(inventory.ike_crypto_profiles || {}).map((item) => ({ ...item, kind: "ike-crypto", detail: `${join(item.encryption)} ${join(item.hash)} ${join(item.dh_group)}`.trim() })),
-    ...Object.values(inventory.ipsec_crypto_profiles || {}).map((item) => ({ ...item, kind: "ipsec-crypto", detail: `${join(item.encryption)} ${join(item.authentication)} ${join(item.dh_group)}`.trim() })),
-    ...Object.values(inventory.sdwan_path_quality_profiles || {}).map((item) => ({ ...item, kind: "sdwan-path-quality", detail: join(item.summary) })),
-    ...Object.values(inventory.sdwan_traffic_distribution_profiles || {}).map((item) => ({ ...item, kind: "sdwan-traffic-distribution", detail: join(item.summary) })),
-    ...Object.values(inventory.sdwan_saas_quality_profiles || {}).map((item) => ({ ...item, kind: "sdwan-saas-quality", detail: join(item.summary) })),
-    ...Object.values(inventory.sdwan_error_correction_profiles || {}).map((item) => ({ ...item, kind: "sdwan-error-correction", detail: join(item.summary) })),
+    ...Object.values(inventory.interface_mgmt_profiles || {}).map((item) => ({ ...item, kind: "interface-management", detail: join(item.services), _id: `profile:interface-management:${item.name}` })),
+    ...Object.values(inventory.zone_protection_profiles || {}).map((item) => ({ ...item, kind: "zone-protection", detail: join(item.flood), _id: `profile:zone-protection:${item.name}` })),
+    ...Object.values(inventory.monitor_profiles || {}).map((item) => ({ ...item, kind: "monitor", detail: [item.interval, item.threshold, item.action].filter(Boolean).join(" / "), _id: `profile:monitor:${item.name}` })),
+    ...Object.values(inventory.ike_crypto_profiles || {}).map((item) => ({ ...item, kind: "ike-crypto", detail: `${join(item.encryption)} ${join(item.hash)} ${join(item.dh_group)}`.trim(), _id: `profile:ike-crypto:${item.name}` })),
+    ...Object.values(inventory.ipsec_crypto_profiles || {}).map((item) => ({ ...item, kind: "ipsec-crypto", detail: `${join(item.encryption)} ${join(item.authentication)} ${join(item.dh_group)}`.trim(), _id: `profile:ipsec-crypto:${item.name}` })),
+    ...Object.values(inventory.sdwan_path_quality_profiles || {}).map((item) => ({ ...item, kind: "sdwan-path-quality", detail: join(item.summary), _id: `profile:sdwan-path-quality:${item.name}` })),
+    ...Object.values(inventory.sdwan_traffic_distribution_profiles || {}).map((item) => ({ ...item, kind: "sdwan-traffic-distribution", detail: join(item.summary), _id: `profile:sdwan-traffic-distribution:${item.name}` })),
+    ...Object.values(inventory.sdwan_saas_quality_profiles || {}).map((item) => ({ ...item, kind: "sdwan-saas-quality", detail: join(item.summary), _id: `profile:sdwan-saas-quality:${item.name}` })),
+    ...Object.values(inventory.sdwan_error_correction_profiles || {}).map((item) => ({ ...item, kind: "sdwan-error-correction", detail: join(item.summary), _id: `profile:sdwan-error-correction:${item.name}` })),
   ].filter((item) => matches(`${item.name} ${item.kind} ${item.detail}`, query));
   $("table-profiles").innerHTML = renderTable(profiles, [
+    { label: "Exportar", html: (row) => `<input type="checkbox" data-select-id="${esc(row._id)}" ${itemSelected(row._id) ? "checked" : ""} aria-label="Incluir en el export SET" />` },
     { label: "Perfil", value: (row) => row.name },
     { label: "Tipo", value: (row) => row.kind },
     { label: "Detalle", value: (row) => row.detail },
   ]);
 
   const sdwan = [
-    ...Object.values(inventory.sdwan_interfaces || {}),
+    ...Object.values(inventory.sdwan_interfaces || {}).map((item) => ({ ...item, _id: `sdwan:${item.name}` })),
     ...Object.values(inventory.sdwan_interface_profiles || {}).map((item) => ({
       name: item.name, profile: item.name, link_tag: item.link_tag, link_type: item.link_type,
-      upload: item.upload, download: item.download, enable: "perfil",
+      upload: item.upload, download: item.download, enable: "perfil", _id: `sdwan-profile:${item.name}`,
     })),
   ].filter((item) => matches(`${item.name} ${item.profile || ""} ${item.link_tag || ""} ${item.link_type || ""}`, query));
   $("table-sdwan").innerHTML = renderTable(sdwan, [
+    { label: "Exportar", html: (row) => `<input type="checkbox" data-select-id="${esc(row._id)}" ${itemSelected(row._id) ? "checked" : ""} aria-label="Incluir en el export SET" />` },
     { label: "Nombre", value: (row) => row.name },
     { label: "Perfil", value: (row) => row.profile || "" },
     { label: "Link tag", value: (row) => row.link_tag || "" },
@@ -862,7 +944,18 @@ $("upload-form").addEventListener("submit", async (event) => {
 
 $("open-inventory").addEventListener("click", () => show("inventory"));
 
-async function loadInventory() {
+function contextPayload() {
+  const context = currentContext();
+  return {
+    vsys: context.vsys,
+    location: context.location,
+    device_group: context.device_group,
+    rulebase: context.rulebase,
+    template: context.template,
+  };
+}
+
+async function loadInventory(options = {}) {
   const request = ++state.inventoryRequest;
   const context = currentContext();
   const params = new URLSearchParams({
@@ -872,6 +965,19 @@ async function loadInventory() {
   if (context.vsys) params.set("vsys", context.vsys);
   if (context.device_group) params.set("device_group", context.device_group);
   if (context.template) params.set("template", context.template);
+  const dirty = Boolean(state.inventory && state.inventory.draft && state.inventory.draft.dirty);
+  if (options.reload && dirty && !options.discard) {
+    const discard = confirm("Hay un borrador local con ediciones o cambios de selección. ¿Descartarlo y volver a cargar el inventario?");
+    if (discard) {
+      params.set("discard_draft", "true");
+    } else {
+      params.set("reload", "true");
+    }
+  } else if (options.discard) {
+    params.set("discard_draft", "true");
+  } else if (options.reload) {
+    params.set("reload", "true");
+  }
   try {
     const inventory = await api(`/api/inventory?${params.toString()}`);
     if (request !== state.inventoryRequest) return;
@@ -887,6 +993,45 @@ async function loadInventory() {
     $("inventory-error").classList.remove("hidden");
     $("system-box").textContent = error.message;
     $("system-box").classList.add("error");
+  }
+}
+
+async function saveInventoryEdit(kind, name, row) {
+  const nameInput = row.querySelector(`[data-edit-name="${kind}"][data-original="${CSS.escape(name)}"]`);
+  const payload = { ...contextPayload(), kind, name };
+  if (nameInput) payload.new_name = nameInput.value.trim();
+  if (kind === "address") {
+    const valueInput = row.querySelector(`[data-edit-value="${CSS.escape(name)}"]`);
+    if (valueInput) payload.value = valueInput.value.trim();
+  }
+  if (kind === "address-group" || kind === "service-group") {
+    const membersInput = row.querySelector(`[data-edit-members="${kind}"][data-original="${CSS.escape(name)}"]`);
+    if (membersInput) payload.members = csv(membersInput.value);
+  }
+  if (kind === "zone") {
+    const ifaceInput = row.querySelector(`[data-edit-interfaces="${CSS.escape(name)}"]`);
+    if (ifaceInput) payload.interfaces = csv(ifaceInput.value);
+  }
+  try {
+    state.inventory = await api("/api/inventory/edit", { method: "POST", body: JSON.stringify(payload) });
+    $("inventory-error").classList.add("hidden");
+    renderInventory();
+  } catch (error) {
+    $("inventory-error").textContent = error.message;
+    $("inventory-error").classList.remove("hidden");
+  }
+}
+
+async function updateSelection(body) {
+  try {
+    state.inventory = await api("/api/inventory/selection", {
+      method: "POST",
+      body: JSON.stringify({ ...contextPayload(), ...body }),
+    });
+    renderInventory();
+  } catch (error) {
+    $("inventory-error").textContent = error.message;
+    $("inventory-error").classList.remove("hidden");
   }
 }
 
@@ -937,8 +1082,36 @@ async function exportSet() {
   }
 }
 
-$("refresh-inventory").addEventListener("click", loadInventory);
+$("refresh-inventory").addEventListener("click", () => loadInventory({ reload: true }));
+$("discard-draft").addEventListener("click", async () => {
+  if (!state.session.connected) return;
+  if (state.inventory && state.inventory.draft && state.inventory.draft.dirty) {
+    if (!confirm("¿Descartar el borrador local y volver al inventario original?")) return;
+  }
+  await loadInventory({ discard: true, reload: true });
+});
 $("export-set-btn").addEventListener("click", exportSet);
+
+$("view-inventory").addEventListener("click", async (event) => {
+  const sectionBtn = event.target.closest("[data-section]");
+  if (sectionBtn) {
+    await updateSelection({
+      section: sectionBtn.dataset.section,
+      selected: sectionBtn.dataset.selected === "true",
+    });
+    return;
+  }
+  const saveBtn = event.target.closest("[data-save-kind]");
+  if (saveBtn) {
+    await saveInventoryEdit(saveBtn.dataset.saveKind, saveBtn.dataset.saveName, saveBtn.closest("tr"));
+  }
+});
+
+$("view-inventory").addEventListener("change", async (event) => {
+  const box = event.target.closest("[data-select-id]");
+  if (!box) return;
+  await updateSelection({ ids: [box.dataset.selectId], selected: box.checked });
+});
 
 $("copy-export").addEventListener("click", async () => {
   const text = $("export-preview").textContent;
