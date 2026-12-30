@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import re
 import shlex
-from typing import Any
+from typing import Any, Iterable
 
 
 LIST_FIELDS = {
@@ -81,8 +81,8 @@ def parse_device_groups(output: str) -> list[str]:
     return groups
 
 
-def parse_set_config(output: str) -> dict[str, Any]:
-    inventory: dict[str, Any] = {
+def empty_inventory() -> dict[str, Any]:
+    return {
         "addresses": {},
         "address_groups": {},
         "services": {},
@@ -92,6 +92,23 @@ def parse_set_config(output: str) -> dict[str, Any]:
         "zones": [],
         "raw": [],
     }
+
+
+def parse_set_tokens(commands: Iterable[list[str]]) -> dict[str, Any]:
+    """Build an inventory from already tokenized `set` commands (without the `set` verb)."""
+    inventory = empty_inventory()
+    zones: set[str] = set()
+    # Membership index so very large member lists from uploaded files stay linear.
+    seen: dict[tuple[int, str], set[str]] = {}
+    for tokens in commands:
+        if len(tokens) >= 2:
+            _ingest_tokens(tokens, inventory, zones, seen)
+    inventory["zones"] = sorted(zones)
+    return inventory
+
+
+def parse_set_config(output: str) -> dict[str, Any]:
+    inventory = empty_inventory()
     zones: set[str] = set()
 
     for raw in output.splitlines():
@@ -108,7 +125,12 @@ def parse_set_config(output: str) -> dict[str, Any]:
     return inventory
 
 
-def _ingest_tokens(tokens: list[str], inventory: dict[str, Any], zones: set[str]) -> None:
+def _ingest_tokens(
+    tokens: list[str],
+    inventory: dict[str, Any],
+    zones: set[str],
+    seen: dict[tuple[int, str], set[str]] | None = None,
+) -> None:
     idx = 0
     if tokens[idx] == "vsys" and len(tokens) > 2:
         idx += 2
@@ -124,16 +146,16 @@ def _ingest_tokens(tokens: list[str], inventory: dict[str, Any], zones: set[str]
     rest = tokens[idx + 1 :]
 
     if head == "address" and rest:
-        _upsert_object(inventory["addresses"], rest[0], rest[1:])
+        _upsert_object(inventory["addresses"], rest[0], rest[1:], seen)
         return
     if head == "address-group" and rest:
-        _upsert_object(inventory["address_groups"], rest[0], rest[1:])
+        _upsert_object(inventory["address_groups"], rest[0], rest[1:], seen)
         return
     if head == "service" and rest:
-        _upsert_object(inventory["services"], rest[0], rest[1:])
+        _upsert_object(inventory["services"], rest[0], rest[1:], seen)
         return
     if head == "service-group" and rest:
-        _upsert_object(inventory["service_groups"], rest[0], rest[1:])
+        _upsert_object(inventory["service_groups"], rest[0], rest[1:], seen)
         return
     if head == "zone" and rest:
         zones.add(rest[0])
@@ -147,7 +169,7 @@ def _ingest_tokens(tokens: list[str], inventory: dict[str, Any], zones: set[str]
         bucket = "security_rules" if rule_type == "security" else "nat_rules" if rule_type == "nat" else None
         if not bucket:
             return
-        rule = _upsert_object(inventory[bucket], rule_name, fields)
+        rule = _upsert_object(inventory[bucket], rule_name, fields, seen)
         rule["rulebase"] = head
         for zone_field in ("from", "to"):
             for zone in _as_list(rule.get(zone_field)):
@@ -155,7 +177,12 @@ def _ingest_tokens(tokens: list[str], inventory: dict[str, Any], zones: set[str]
                     zones.add(zone)
 
 
-def _upsert_object(bucket: dict[str, Any], name: str, fields: list[str]) -> dict[str, Any]:
+def _upsert_object(
+    bucket: dict[str, Any],
+    name: str,
+    fields: list[str],
+    seen: dict[tuple[int, str], set[str]] | None = None,
+) -> dict[str, Any]:
     obj = bucket.setdefault(name, {"name": name})
     if not fields:
         return obj
@@ -174,6 +201,14 @@ def _upsert_object(bucket: dict[str, Any], name: str, fields: list[str]) -> dict
         obj["value"] = values[0]
         return obj
     if key in LIST_FIELDS:
+        if seen is not None:
+            current = obj.setdefault(key, [])
+            index = seen.setdefault((id(obj), key), set())
+            for value in values:
+                if value not in {"[", "]"} and value not in index:
+                    index.add(value)
+                    current.append(value)
+            return obj
         current = _as_list(obj.get(key))
         for value in values:
             if value in {"[", "]"}:

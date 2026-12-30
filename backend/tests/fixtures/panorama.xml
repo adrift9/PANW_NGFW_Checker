@@ -1,0 +1,77 @@
+<config version="11.0.0" urldb="paloaltonetworks">
+  <mgt-config><users><entry name="admin"><phash>SYNTHETIC-HASH-MARKER</phash></entry></users></mgt-config>
+  <shared>
+    <address><entry name="NTP-CORP"><ip-netmask>192.0.2.123/32</ip-netmask></entry></address>
+    <service><entry name="SVC-NTP"><protocol><udp><port>123</port></udp></protocol></entry></service>
+    <pre-rulebase>
+      <security><rules>
+        <entry name="Shared-NTP">
+          <from><member>any</member></from><to><member>any</member></to>
+          <source><member>any</member></source><destination><member>NTP-CORP</member></destination>
+          <application><member>ntp</member></application><service><member>SVC-NTP</member></service>
+          <action>allow</action>
+        </entry>
+      </rules></security>
+    </pre-rulebase>
+    <post-rulebase>
+      <security><rules>
+        <entry name="Shared-Deny">
+          <from><member>any</member></from><to><member>any</member></to>
+          <source><member>any</member></source><destination><member>any</member></destination>
+          <application><member>any</member></application><service><member>any</member></service>
+          <action>drop</action>
+        </entry>
+      </rules></security>
+    </post-rulebase>
+  </shared>
+  <devices>
+    <entry name="localhost.localdomain">
+      <deviceconfig><system><hostname>pano-sintetico</hostname></system></deviceconfig>
+      <device-group>
+        <entry name="Sucursales">
+          <address><entry name="APP-01"><ip-netmask>10.20.0.10/32</ip-netmask></entry></address>
+          <address-group><entry name="GRP-APP"><static><member>APP-01</member></static></entry></address-group>
+          <pre-rulebase>
+            <security><rules>
+              <entry name="Allow-App">
+                <from><member>trust</member></from><to><member>dmz</member></to>
+                <source><member>any</member></source><destination><member>GRP-APP</member></destination>
+                <application><member>ssl</member></application><service><member>application-default</member></service>
+                <action>allow</action>
+              </entry>
+            </rules></security>
+            <nat><rules>
+              <entry name="NAT-Sucursal">
+                <from><member>trust</member></from><to><member>untrust</member></to>
+                <source><member>APP-01</member></source><destination><member>any</member></destination>
+                <service>any</service>
+                <source-translation><dynamic-ip-and-port><translated-address><member>198.51.100.5</member></translated-address></dynamic-ip-and-port></source-translation>
+              </entry>
+            </rules></nat>
+          </pre-rulebase>
+          <post-rulebase>
+            <security><rules>
+              <entry name="Deny-Sucursal">
+                <from><member>any</member></from><to><member>any</member></to>
+                <source><member>any</member></source><destination><member>any</member></destination>
+                <application><member>any</member></application><service><member>any</member></service>
+                <action>deny</action>
+              </entry>
+            </rules></security>
+          </post-rulebase>
+        </entry>
+        <entry name="CPD Norte">
+          <address><entry name="DB-01"><ip-netmask>10.30.0.10/32</ip-netmask></entry></address>
+        </entry>
+      </device-group>
+      <template>
+        <entry name="TPL-Base">
+          <config><devices><entry name="localhost.localdomain"><vsys><entry name="vsys1">
+            <address><entry name="IGNORED-TPL"><ip-netmask>10.99.0.1</ip-netmask></entry></address>
+          </entry></vsys></entry></devices></config>
+        </entry>
+      </template>
+    </entry>
+  </devices>
+  <readonly><devices><entry name="localhost.localdomain"/></devices></readonly>
+</config>

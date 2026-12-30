@@ -1,17 +1,21 @@
 from __future__ import annotations
 
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
+from urllib.parse import unquote
 
-from fastapi import Cookie, FastAPI, HTTPException, Query, Response
+from fastapi import Cookie, FastAPI, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.concurrency import run_in_threadpool
 
 from app import db
 from app.cli.generator import generate_commands
 from app.cli.validator import validate_change
 from app.config import settings
+from app.file_session import READ_ONLY_MESSAGE, FileConfigSession
 from app.models import ChangeRequest, ConfirmRequest, ConnectRequest, DeviceCreate, LoginRequest
+from app.parsers.config_file import ConfigFileError, parse_config_file
 from app.ssh.factory import create_session
 from app.state import runtime
 
@@ -36,12 +40,41 @@ def require_device():
     return runtime.device_session
 
 
+def file_session() -> FileConfigSession | None:
+    session = runtime.device_session
+    return session if isinstance(session, FileConfigSession) else None
+
+
+def require_writable_device(job_id: int):
+    if file_session() is not None or job_id < 0:
+        raise HTTPException(status_code=403, detail=READ_ONLY_MESSAGE)
+    return require_device()
+
+
+def _max_upload_bytes() -> int:
+    return max(1, settings.max_config_upload_mb) * 1024 * 1024
+
+
+def _too_large() -> HTTPException:
+    return HTTPException(
+        status_code=413,
+        detail=f"El fichero supera el tamaño máximo de {max(1, settings.max_config_upload_mb)} MB",
+    )
+
+
+def _clean_filename(raw: str | None) -> str:
+    name = PurePosixPath(unquote(raw or "").replace("\\", "/")).name
+    name = "".join(char for char in name if char.isprintable()).strip()
+    return name[:120] or "configuracion"
+
+
 @app.get("/api/health")
 def health() -> dict[str, Any]:
     return {
         "ok": True,
         "mock_ssh": settings.mock_ssh,
         "auth_required": bool(settings.app_password),
+        "max_upload_bytes": _max_upload_bytes(),
     }
 
 
@@ -106,6 +139,43 @@ def connect_device(payload: ConnectRequest, pa_session: str | None = Cookie(defa
     return meta
 
 
+@app.post("/api/session/upload")
+async def upload_config(request: Request, pa_session: str | None = Cookie(default=None)) -> dict[str, Any]:
+    """Load a configuration sent as the raw request body. Nothing is written to disk."""
+    require_app(pa_session)
+    # A non-simple content type forces a CORS preflight, so other sites can't post here.
+    content_type = request.headers.get("content-type", "").split(";")[0].strip().lower()
+    if content_type != "application/octet-stream":
+        raise HTTPException(status_code=415, detail="Envía el fichero como application/octet-stream")
+
+    limit = _max_upload_bytes()
+    declared = request.headers.get("content-length", "")
+    if declared.isdigit() and int(declared) > limit:
+        raise _too_large()
+    body = bytearray()
+    async for chunk in request.stream():
+        if len(body) + len(chunk) > limit:
+            raise _too_large()
+        body.extend(chunk)
+
+    filename = _clean_filename(request.headers.get("x-config-filename"))
+    kind = request.headers.get("x-config-kind") or None
+    try:
+        config = await run_in_threadpool(parse_config_file, bytes(body), kind)
+    except ConfigFileError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+    except Exception:  # noqa: BLE001
+        # Never let an unexpected error carry file contents into logs or responses.
+        raise HTTPException(status_code=400, detail="No se pudo procesar el fichero de configuración") from None
+    finally:
+        body.clear()
+
+    session = FileConfigSession(config, filename)
+    meta = {**session.connect(), "device_id": None, "device_name": filename}
+    runtime.attach_device(session, meta)
+    return meta
+
+
 @app.post("/api/session/disconnect")
 def disconnect_device(pa_session: str | None = Cookie(default=None)) -> dict[str, Any]:
     require_app(pa_session)
@@ -148,6 +218,9 @@ def inventory(
 def preview_change(payload: ChangeRequest, pa_session: str | None = Cookie(default=None)) -> dict[str, Any]:
     require_app(pa_session)
     session = require_device()
+    offline = file_session()
+    if offline is not None:
+        return _preview_offline(offline, payload)
     inventory_data = runtime.last_inventory
     if inventory_data is None:
         inventory_data = session.fetch_inventory(
@@ -177,6 +250,37 @@ def preview_change(payload: ChangeRequest, pa_session: str | None = Cookie(defau
     return job
 
 
+def _preview_offline(session: FileConfigSession, payload: ChangeRequest) -> dict[str, Any]:
+    try:
+        context = session.resolve_context(
+            vsys=payload.context.vsys,
+            location=payload.context.location,
+            device_group=payload.context.device_group,
+            rulebase=payload.context.rulebase,
+        )
+        if not (context.vsys or context.device_group or "").isprintable():
+            raise ValueError("El nombre del vsys o device-group contiene caracteres no válidos")
+        change = payload.model_copy(update={"context": context})
+        inventory_data = session.fetch_inventory(
+            vsys=context.vsys,
+            location=context.location,
+            device_group=context.device_group,
+            rulebase=context.rulebase,
+        )
+        warnings = validate_change(change, inventory_data)
+        commands = generate_commands(change)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return session.add_job(
+        context=context.model_dump(),
+        action=change.action,
+        object_kind=change.object_kind,
+        object_name=change.name,
+        commands=commands,
+        warnings=warnings,
+    )
+
+
 @app.post("/api/changes/{job_id}/apply")
 def apply_change(
     job_id: int,
@@ -184,7 +288,7 @@ def apply_change(
     pa_session: str | None = Cookie(default=None),
 ) -> dict[str, Any]:
     require_app(pa_session)
-    session = require_device()
+    session = require_writable_device(job_id)
     job = _job_or_404(job_id)
     if not payload.confirm:
         raise HTTPException(status_code=400, detail="Hay que confirmar la aplicación al candidate")
@@ -207,7 +311,7 @@ def commit_change(
     pa_session: str | None = Cookie(default=None),
 ) -> dict[str, Any]:
     require_app(pa_session)
-    session = require_device()
+    session = require_writable_device(job_id)
     job = _job_or_404(job_id)
     if not payload.confirm:
         raise HTTPException(status_code=400, detail="Hay que confirmar el commit")
@@ -230,7 +334,7 @@ def push_change(
     pa_session: str | None = Cookie(default=None),
 ) -> dict[str, Any]:
     require_app(pa_session)
-    session = require_device()
+    session = require_writable_device(job_id)
     job = _job_or_404(job_id)
     if not payload.confirm:
         raise HTTPException(status_code=400, detail="Hay que confirmar el push a los firewalls")
@@ -253,6 +357,9 @@ def push_change(
 @app.get("/api/history")
 def history(pa_session: str | None = Cookie(default=None)) -> list[dict[str, Any]]:
     require_app(pa_session)
+    offline = file_session()
+    if offline is not None:
+        return [*offline.jobs, *db.list_jobs()]
     return db.list_jobs()
 
 

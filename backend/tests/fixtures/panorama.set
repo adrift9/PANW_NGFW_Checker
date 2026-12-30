@@ -1,0 +1,6 @@
+admin@pano# set shared address NTP-CORP ip-netmask 192.0.2.123/32
+set shared post-rulebase security rules Shared-Deny action drop
+set device-group Sucursales address APP-01 ip-netmask 10.20.0.10/32
+set device-group Sucursales pre-rulebase security rules Allow-App action allow
+set device-group "CPD Norte" post-rulebase nat rules NAT-CPD from trust
+set template TPL-Base config vsys vsys1 address IGNORED-TPL ip-netmask 10.99.0.1

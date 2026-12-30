@@ -1,11 +1,12 @@
 # Palo Alto Console
 
-Herramienta web para conectarse por SSH a firewalls PAN-OS y a Panorama, leer objetos, políticas de seguridad y NAT, y generar o aplicar cambios de configuración.
+Herramienta web para conectarse por SSH a firewalls PAN-OS y a Panorama, leer objetos, políticas de seguridad y NAT, y generar o aplicar cambios de configuración. También puede cargar la configuración desde un fichero exportado, sin conexión al equipo.
 
 ## Qué hace
 
 - Guarda perfiles de firewall o Panorama (sin password).
-- Abre sesión SSH y lee inventario: direcciones, grupos, servicios, reglas de seguridad y NAT.
+- Dos formas de cargar la configuración: sesión SSH o subida de un fichero (XML o comandos `set`).
+- Lee inventario: direcciones, grupos, servicios, reglas de seguridad y NAT.
 - En Panorama trabaja sobre `shared` o un device-group, con `pre-rulebase` o `post-rulebase`.
 - Genera comandos `set` / `delete`.
 - Aplica al **candidate** solo tras confirmación.
@@ -40,6 +41,7 @@ El contenedor tiene que poder alcanzar el puerto SSH de management del firewall 
 | `MOCK_SSH` | `true` simula un firewall y un Panorama en memoria, sin SSH real. |
 | `DATABASE_PATH` | SQLite de perfiles e historial. |
 | `APP_PORT` | Puerto publicado, por defecto `8080`. |
+| `MAX_CONFIG_UPLOAD_MB` | Tamaño máximo del fichero de configuración, por defecto `20` MB. |
 
 Para una demo sin equipo real:
 
@@ -60,6 +62,36 @@ Luego crea un perfil cualquiera, conecta con cualquier password no vacío y puls
 6. En **Revisión**: aplicar candidate, commit y, si es Panorama, push al device-group.
 
 Hace falta un usuario con permiso de lectura y, para aplicar cambios, de configuración y commit.
+
+## Uso con un fichero de configuración
+
+1. En **Conexiones**, elige **Subir fichero**.
+2. Selecciona o arrastra el fichero. El tipo (firewall o Panorama) se detecta solo; puedes forzarlo si el fichero es parcial.
+3. Pulsa **Cargar fichero** y después **Ver inventario**.
+4. En Panorama, cambia entre `shared` y los device-groups, y entre `pre-rulebase` y `post-rulebase`.
+5. En **Cambios**, genera el CLI y cópialo desde **Revisión**.
+
+### Formatos admitidos
+
+- **XML de PAN-OS** con raíz `<config>`, como `running-config.xml` (*Device/Panorama > Setup > Operations > Export named configuration snapshot*). También se acepta la respuesta de la API XML `<response><result><config>…`.
+  - Firewall: objetos, zonas, reglas de seguridad y NAT de cada `vsys`.
+  - Panorama: objetos y reglas `pre-rulebase` y `post-rulebase` de `shared` y de cada device-group.
+- **CLI en formato `set`**: salida de `show` en modo configuración tras `set cli config-output-format set`.
+
+### Comportamiento en modo fichero
+
+- El inventario y la generación de CLI son los mismos que por SSH.
+- Aplicar, commit y push están desactivados en la interfaz y el backend los rechaza con `403`.
+- El fichero se procesa en memoria. No se escribe en disco ni en los logs, y solo se conservan los campos del inventario; hashes, claves y el resto de la configuración se descartan.
+- El CLI generado en este modo aparece en **Historial** mientras el fichero siga cargado y no se guarda en SQLite.
+- Al cerrar el fichero, cargar otro, conectar por SSH o reiniciar la aplicación, se descarta. Solo hay una configuración activa a la vez.
+- Se rechaza cualquier XML con `DOCTYPE` o `ENTITY` para evitar XXE y expansión de entidades.
+
+### Limitaciones
+
+- Cada contexto muestra solo lo definido en él, igual que por SSH. Un device-group no incluye los objetos heredados de `shared` ni de device-groups padre.
+- En firewalls se omiten los objetos de `shared` y la política empujada desde Panorama, que no forma parte de `running-config.xml`.
+- No se admiten ficheros comprimidos (`.tgz`, `.zip`), el formato de llaves de la CLI ni fragmentos XML sin `<config>`.
 
 ## Desarrollo local
 
