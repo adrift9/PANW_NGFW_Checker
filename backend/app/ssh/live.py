@@ -14,9 +14,11 @@ from app.parsers.set_config import (
 )
 from app.ssh.running_config import (
     RunningConfigImportMixin,
+    braces_are_balanced,
     classify_running_payload,
     describe_running_kind,
     extract_running_payload,
+    payload_is_brace_format,
 )
 
 
@@ -125,8 +127,16 @@ class LivePanosSession(RunningConfigImportMixin):
         self._ensure_operational()
         self._prepare()
         output = self._op_long("show config running")
-        kind = classify_running_payload(extract_running_payload(output))
-        if kind in {"set", "xml", "brace"}:
+        payload = extract_running_payload(output)
+        kind = classify_running_payload(payload)
+        if kind == "brace" or payload_is_brace_format(payload):
+            if not braces_are_balanced(payload):
+                raise RuntimeError(
+                    "No se pudo leer la running-config del equipo: la lectura quedó incompleta; "
+                    "el formato de llaves no está cerrado. El inventario no se puede importar."
+                )
+            return output
+        if kind in {"set", "xml"}:
             return output
         if kind == "rejected":
             raise RuntimeError("El equipo rechazó 'show config running'. No se pudo leer la running-config.")
@@ -140,8 +150,16 @@ class LivePanosSession(RunningConfigImportMixin):
                 self._op("set cli config-output-format set")
             except Exception:  # noqa: BLE001
                 pass
-        xml_kind = classify_running_payload(extract_running_payload(xml_output))
-        if xml_kind in {"set", "xml", "brace"}:
+        xml_payload = extract_running_payload(xml_output)
+        xml_kind = classify_running_payload(xml_payload)
+        if xml_kind == "brace" or payload_is_brace_format(xml_payload):
+            if not braces_are_balanced(xml_payload):
+                raise RuntimeError(
+                    "No se pudo leer la running-config del equipo: la lectura quedó incompleta; "
+                    "el formato de llaves no está cerrado. El inventario no se puede importar."
+                )
+            return xml_output
+        if xml_kind in {"set", "xml"}:
             return xml_output
         received = xml_kind if xml_kind != "unknown" else kind
         raise RuntimeError(
@@ -215,13 +233,12 @@ class LivePanosSession(RunningConfigImportMixin):
         return str(self._conn.send_command(command, expect_string=r">", read_timeout=90))  # type: ignore[union-attr]
 
     def _op_long(self, command: str) -> str:
+        """Read a long operational command until the device prompt, not the first '>'."""
         self._ensure()
         return str(
             self._conn.send_command(  # type: ignore[union-attr]
                 command,
-                expect_string=r">",
                 read_timeout=300,
-                max_loops=5000,
                 cmd_verify=False,
             )
         )

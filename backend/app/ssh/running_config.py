@@ -16,7 +16,13 @@ from app.parsers.config_file import ConfigFileError, parse_config_file
 IMPORT_ERROR = "No se pudo importar la running-config del equipo"
 READ_ERROR = "No se pudo leer la running-config del equipo"
 
-_PROMPT_RE = re.compile(r"^\S+@\S+?(?:\([^)]*\))?[>#]\s*")
+_PROMPT_RE = re.compile(
+    r"^(?:"
+    r"\S+@\S+?(?:\([^)]*\))?"  # admin@fw or admin@fw(active)
+    r"|\S+"  # fw01>
+    r")?>\s*"
+)
+_CONFIG_START_RE = re.compile(r"(?m)^\s*config\s*\{")
 _XML_START_RE = re.compile(r"<(?:\?xml|response|config)\b", re.IGNORECASE)
 _BRACE_OPEN_RE = re.compile(r"(?:^|\n)\s*[\w./:-]+\s*\{")
 _ERROR_MARKERS = (
@@ -69,7 +75,68 @@ def extract_running_payload(output: str) -> str:
         if lowered.startswith("set cli "):
             continue
         lines.append(line)
-    return "\n".join(lines).strip()
+    payload = "\n".join(lines).strip()
+    return _slice_brace_config(payload)
+
+
+def _slice_brace_config(payload: str) -> str:
+    """Drop CLI preamble and anything after the closing brace of `config`."""
+    start = _CONFIG_START_RE.search(payload)
+    if not start:
+        return payload
+    body = payload[start.start() :]
+    end = _balanced_brace_end(body)
+    if end is None:
+        return body.strip()
+    return body[:end].strip()
+
+
+def braces_are_balanced(text: str) -> bool:
+    return _balanced_brace_end(text) is not None
+
+
+def _balanced_brace_end(text: str) -> int | None:
+    depth = 0
+    started = False
+    quote = ""
+    index = 0
+    length = len(text)
+    while index < length:
+        char = text[index]
+        if quote:
+            if char == "\\" and index + 1 < length:
+                index += 2
+                continue
+            if char == quote:
+                quote = ""
+            index += 1
+            continue
+        if char in "\"'":
+            quote = char
+            index += 1
+            continue
+        if char == "#" and _hash_starts_comment(text, index):
+            while index < length and text[index] != "\n":
+                index += 1
+            continue
+        if char == "{":
+            depth += 1
+            started = True
+        elif char == "}":
+            depth -= 1
+            if started and depth == 0:
+                return index + 1
+            if depth < 0:
+                return None
+        index += 1
+    return None
+
+
+def _hash_starts_comment(text: str, index: int) -> bool:
+    cursor = index - 1
+    while cursor >= 0 and text[cursor] in " \t":
+        cursor -= 1
+    return cursor < 0 or text[cursor] == "\n"
 
 
 def payload_is_importable(payload: str) -> bool:
@@ -85,11 +152,13 @@ def payload_is_importable(payload: str) -> bool:
 
 def payload_is_brace_format(payload: str) -> bool:
     sample = payload[:200_000]
-    if "{" not in sample or "}" not in sample:
+    if "{" not in sample:
         return False
     if payload_is_importable(payload):
         return False
-    return bool(_BRACE_OPEN_RE.search(sample))
+    if "}" not in sample and not _CONFIG_START_RE.search(sample):
+        return False
+    return bool(_BRACE_OPEN_RE.search(sample) or _CONFIG_START_RE.search(sample))
 
 
 def classify_running_payload(payload: str) -> str:
@@ -187,7 +256,7 @@ def _tokenize_braces(text: str) -> list[str]:
         if char.isspace():
             index += 1
             continue
-        if char == "#":
+        if char == "#" and _hash_starts_comment(text, index):
             while index < length and text[index] != "\n":
                 index += 1
             continue
@@ -214,7 +283,7 @@ def _tokenize_braces(text: str) -> list[str]:
             tokens.append("".join(buf))
             continue
         end = index
-        while end < length and not text[end].isspace() and text[end] not in "{}[];\"'#":
+        while end < length and not text[end].isspace() and text[end] not in "{}[];\"'":
             end += 1
         tokens.append(text[index:end])
         index = end
@@ -222,7 +291,7 @@ def _tokenize_braces(text: str) -> list[str]:
 
 
 def _set_command(path: list[str], values: list[str]) -> str:
-    parts = ["set", *path, *(_quote_set(value) for value in values if value != "")]
+    parts = ["set", *(_quote_set(part) for part in path), *(_quote_set(value) for value in values if value != "")]
     if len(parts) < 2:
         return ""
     return " ".join(parts)
@@ -248,7 +317,13 @@ def import_running_config(
         raise RuntimeError(f"{READ_ERROR}: el equipo rechazó 'show config running'.")
     if kind == "empty":
         raise RuntimeError(f"{READ_ERROR}: la salida estaba vacía.")
-    if kind == "brace":
+    if kind == "brace" or (_CONFIG_START_RE.search(payload) and not payload_is_importable(payload)):
+        if not braces_are_balanced(payload):
+            raise RuntimeError(
+                f"{READ_ERROR}: la lectura quedó incompleta; el formato de llaves no está cerrado. "
+                "El inventario no se puede importar."
+            )
+        kind = "brace"
         try:
             payload = brace_config_to_set(payload)
         except BraceConfigError as exc:

@@ -169,6 +169,171 @@ def test_brace_running_config_imports_inventory():
     assert HASH not in exported["text"]
 
 
+PUBLIC_STYLE_BRACE = """
+config {
+  # laboratorio
+  mgt-config {
+    users {
+      admin {
+        phash $5$ab#cdSYNTHETIC-HASH-MARKER;
+      }
+    }
+  }
+  devices {
+    localhost.localdomain {
+      deviceconfig {
+        system {
+          hostname pa-brace;
+        }
+      }
+      network {
+        interface {
+          ethernet {
+            ethernet1/1;
+            ethernet1/1 {
+              layer3 {
+                ip {
+                  203.0.113.1/24;
+                }
+              }
+              comment "WAN > core";
+            }
+            ethernet1/2 {
+              layer3 {
+                ip 10.10.10.1/24;
+              }
+            }
+          }
+          loopback {
+            units;
+          }
+          tunnel {
+            units;
+          }
+          vlan;
+        }
+        virtual-router {
+          default {
+            interface [
+              ethernet1/1
+              ethernet1/2
+            ];
+          }
+        }
+        vlan;
+        virtual-wire;
+        ike {
+          gateway {
+            GW-HQ {
+              authentication {
+                pre-shared-key {
+                  key SYNTHETIC-PSK-MARKER;
+                }
+              }
+            }
+          }
+        }
+      }
+      vsys {
+        vsys1 {
+          application;
+          zone {
+            trust {
+              network {
+                layer3 [
+                  ethernet1/2
+                ];
+              }
+            }
+            untrust {
+              network {
+                layer3 ethernet1/1;
+              }
+            }
+          }
+          address {
+            WEB-01 {
+              ip-netmask 10.10.10.10/32;
+              description "servidor web";
+            }
+          }
+          rulebase {
+            security {
+              rules {
+                "Allow Web" {
+                  from [ trust ];
+                  to [ untrust ];
+                  source any;
+                  destination WEB-01;
+                  application any;
+                  service application-default;
+                  action allow;
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+""".strip()
+
+
+def test_public_style_brace_dump_imports_with_cli_preamble():
+    raw = "\n".join(
+        [
+            "Last login: Tue Dec 30 10:00:00 2026",
+            "> show config running",
+            PUBLIC_STYLE_BRACE,
+            "fw01>",
+        ]
+    )
+    payload = extract_running_payload(raw)
+    assert payload.startswith("config {")
+    assert "Last login" not in payload
+    assert "show config running" not in payload
+    converted = brace_config_to_set(payload)
+    assert 'rules "Allow Web"' in converted
+    assert "phash" not in converted or "SYNTHETIC-HASH-MARKER" in converted
+    imported = import_running_config(raw, kind_hint="firewall", system={"hostname": "pa-brace"})
+    inventory = imported.fetch_inventory()
+    assert "WEB-01" in inventory["addresses"]
+    assert "Allow Web" in inventory["security_rules"]
+    assert inventory["interfaces"]["ethernet1/1"]["comment"] == "WAN > core"
+    assert "203.0.113.1/24" in inventory["interfaces"]["ethernet1/1"]["ip"]
+    assert "ethernet1/1" in inventory["virtual_routers"]["default"]["interfaces"]
+    blob = repr(inventory)
+    assert PSK not in blob
+    assert HASH not in blob
+    exported = imported.export_set(scope="full")
+    assert PSK not in exported["text"]
+    assert HASH not in exported["text"]
+
+
+def test_brace_preamble_without_user_at_host_does_not_break_conversion():
+    for preamble in (
+        "> show config running",
+        "fw01> show config running",
+        "admin@pa-lab(active)> show config running",
+        "Last login: Tue Dec 30 10:00:00 2026",
+    ):
+        raw = f"{preamble}\n{FIREWALL_BRACE}\nfw01>"
+        imported = import_running_config(raw, kind_hint="firewall")
+        assert "WEB-01" in imported.fetch_inventory()["addresses"]
+
+
+def test_hash_inside_brace_value_is_not_a_comment():
+    raw = FIREWALL_BRACE.replace(
+        "phash SYNTHETIC-HASH-MARKER;",
+        "phash $5$ab#cdSYNTHETIC-HASH-MARKER;",
+    )
+    imported = import_running_config(f"admin@pa-lab> show config running\n{raw}\n", kind_hint="firewall")
+    inventory = imported.fetch_inventory()
+    assert "WEB-01" in inventory["addresses"]
+    assert HASH not in repr(inventory)
+
+
 def test_incomplete_brace_running_config_reports_format_without_contents():
     raw = "admin@pa-lab> show config running\nconfig {\n  devices {\n    localhost.localdomain {\n"
     try:
@@ -341,10 +506,12 @@ def test_live_session_imports_brace_running_config_even_if_xml_format_is_ignored
     class FakeConn:
         def __init__(self) -> None:
             self.commands: list[str] = []
+            self.running_kwargs: dict = {}
 
-        def send_command(self, command, **_kwargs):
+        def send_command(self, command, **kwargs):
             self.commands.append(command)
             if command == "show config running":
+                self.running_kwargs = kwargs
                 return f"admin@pa-lab(active)> show config running\n{FIREWALL_BRACE}\n"
             return ""
 
@@ -363,8 +530,46 @@ def test_live_session_imports_brace_running_config_even_if_xml_format_is_ignored
     inventory = session.fetch_inventory()
     assert "show config running" in fake.commands
     assert "set cli config-output-format xml" not in fake.commands
+    assert "expect_string" not in fake.running_kwargs
     assert "WEB-01" in inventory["addresses"]
     assert PSK not in repr(inventory)
+
+
+def test_live_session_reports_truncated_brace_read_without_contents():
+    class FakeConn:
+        def send_command(self, command, **_kwargs):
+            if command == "show config running":
+                return (
+                    "admin@pa-lab> show config running\n"
+                    "config {\n"
+                    "  devices {\n"
+                    "    localhost.localdomain {\n"
+                    "      vsys {\n"
+                    "        vsys1 {\n"
+                    "          address {\n"
+                    "            WEB-SECRET-VALUE {\n"
+                )
+            return ""
+
+        def check_config_mode(self):
+            return False
+
+        def disconnect(self):
+            return None
+
+    session = LivePanosSession(host="192.0.2.10", username="admin", password="x")
+    session._conn = FakeConn()
+    session.kind = "firewall"
+    session.system_info = {"hostname": "pa-lab"}
+    try:
+        session.read_running_config()
+        raise AssertionError("una lectura cortada no debería aceptarse")
+    except RuntimeError as exc:
+        message = str(exc)
+        assert "incompleta" in message
+        assert "llaves" in message
+        assert "WEB-SECRET-VALUE" not in message
+        assert "localhost.localdomain" not in message
 
 
 def test_live_session_reports_unrecognized_running_config_without_contents():
