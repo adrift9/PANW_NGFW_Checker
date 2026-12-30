@@ -18,7 +18,7 @@ READ_ERROR = "No se pudo leer la running-config del equipo"
 
 _PROMPT_RE = re.compile(r"^\S+@\S+?(?:\([^)]*\))?[>#]\s*")
 _XML_START_RE = re.compile(r"<(?:\?xml|response|config)\b", re.IGNORECASE)
-_BRACE_RE = re.compile(r"^\s*(?:config|rulebase|vsys|devices)\s*\{", re.MULTILINE)
+_BRACE_OPEN_RE = re.compile(r"(?:^|\n)\s*[\w./:-]+\s*\{")
 _ERROR_MARKERS = (
     "invalid syntax",
     "unknown command",
@@ -27,6 +27,18 @@ _ERROR_MARKERS = (
     "permission denied",
     "need to be in configuration mode",
 )
+_KIND_LABELS = {
+    "set": "formato set",
+    "xml": "XML",
+    "brace": "formato de llaves",
+    "empty": "salida vacía",
+    "rejected": "comando rechazado",
+    "unknown": "un formato no reconocido",
+}
+
+
+class BraceConfigError(ValueError):
+    """Brace-format running-config could not be converted. The message is safe to show."""
 
 
 def looks_like_cli_error(output: str) -> bool:
@@ -72,7 +84,155 @@ def payload_is_importable(payload: str) -> bool:
 
 
 def payload_is_brace_format(payload: str) -> bool:
-    return bool(_BRACE_RE.search(payload[:200_000]))
+    sample = payload[:200_000]
+    if "{" not in sample or "}" not in sample:
+        return False
+    if payload_is_importable(payload):
+        return False
+    return bool(_BRACE_OPEN_RE.search(sample))
+
+
+def classify_running_payload(payload: str) -> str:
+    """Name the CLI shape without returning any configuration text."""
+    sample = (payload or "").strip()
+    if not sample:
+        return "empty"
+    if sample.startswith("<") or _XML_START_RE.search(sample[:4000]):
+        return "xml"
+    if any(line.startswith("set ") for line in sample.splitlines()):
+        return "set"
+    if payload_is_brace_format(sample):
+        return "brace"
+    if looks_like_cli_error(sample):
+        return "rejected"
+    return "unknown"
+
+
+def describe_running_kind(kind: str) -> str:
+    return _KIND_LABELS.get(kind, _KIND_LABELS["unknown"])
+
+
+def brace_config_to_set(text: str) -> str:
+    """Turn PAN-OS brace-format `show` output into `set` commands."""
+    tokens = _tokenize_braces(text)
+    if not tokens:
+        raise BraceConfigError("el formato de llaves estaba vacío")
+    commands: list[str] = []
+    index = 0
+
+    def parse_block(path: list[str]) -> None:
+        nonlocal index
+        while index < len(tokens) and tokens[index] != "}":
+            head = tokens[index]
+            if head in {"{", "}", ";", "[", "]"}:
+                raise BraceConfigError("el formato de llaves está incompleto o no es válido")
+            index += 1
+            nxt = tokens[index] if index < len(tokens) else ""
+            if nxt == "{":
+                index += 1
+                child = path if head == "config" and not path else [*path, head]
+                parse_block(child)
+                if index >= len(tokens) or tokens[index] != "}":
+                    raise BraceConfigError("el formato de llaves está incompleto")
+                index += 1
+                continue
+            values: list[str] = []
+            if nxt == "[":
+                index += 1
+                while index < len(tokens) and tokens[index] != "]":
+                    if tokens[index] in {"{", "}", ";"}:
+                        raise BraceConfigError("el formato de llaves está incompleto o no es válido")
+                    values.append(tokens[index])
+                    index += 1
+                if index >= len(tokens) or tokens[index] != "]":
+                    raise BraceConfigError("el formato de llaves está incompleto")
+                index += 1
+            else:
+                while index < len(tokens) and tokens[index] != ";":
+                    if tokens[index] in {"{", "}", "[", "]"}:
+                        raise BraceConfigError("el formato de llaves está incompleto o no es válido")
+                    values.append(tokens[index])
+                    index += 1
+            if index < len(tokens) and tokens[index] == ";":
+                index += 1
+            elif nxt != "[":
+                raise BraceConfigError("el formato de llaves está incompleto")
+            if head == "member":
+                commands.append(_set_command(path, values))
+            else:
+                commands.append(_set_command([*path, head], values))
+
+    if tokens[0] == "config" and len(tokens) > 1 and tokens[1] == "{":
+        index = 2
+        parse_block([])
+        if index >= len(tokens) or tokens[index] != "}":
+            raise BraceConfigError("el formato de llaves está incompleto")
+        index += 1
+    else:
+        parse_block([])
+    if index != len(tokens):
+        raise BraceConfigError("el formato de llaves tiene texto sobrante")
+    lines = [line for line in commands if line]
+    if not lines:
+        raise BraceConfigError("el formato de llaves no contenía configuración reconocible")
+    return "\n".join(lines)
+
+
+def _tokenize_braces(text: str) -> list[str]:
+    tokens: list[str] = []
+    index = 0
+    length = len(text)
+    while index < length:
+        char = text[index]
+        if char.isspace():
+            index += 1
+            continue
+        if char == "#":
+            while index < length and text[index] != "\n":
+                index += 1
+            continue
+        if char in "{}[];":
+            tokens.append(char)
+            index += 1
+            continue
+        if char in "\"'":
+            quote = char
+            index += 1
+            buf: list[str] = []
+            while index < length:
+                if text[index] == "\\" and index + 1 < length:
+                    buf.append(text[index + 1])
+                    index += 2
+                    continue
+                if text[index] == quote:
+                    index += 1
+                    break
+                buf.append(text[index])
+                index += 1
+            else:
+                raise BraceConfigError("el formato de llaves tiene un texto sin cerrar")
+            tokens.append("".join(buf))
+            continue
+        end = index
+        while end < length and not text[end].isspace() and text[end] not in "{}[];\"'#":
+            end += 1
+        tokens.append(text[index:end])
+        index = end
+    return tokens
+
+
+def _set_command(path: list[str], values: list[str]) -> str:
+    parts = ["set", *path, *(_quote_set(value) for value in values if value != "")]
+    if len(parts) < 2:
+        return ""
+    return " ".join(parts)
+
+
+def _quote_set(value: str) -> str:
+    if value and all(char not in value for char in " \t\"'\\"):
+        return value
+    escaped = value.replace("\\", "\\\\").replace('"', '\\"')
+    return f'"{escaped}"'
 
 
 def import_running_config(
@@ -83,19 +243,28 @@ def import_running_config(
 ) -> FileConfigSession:
     """Parse CLI running-config text with the uploaded-file importer."""
     payload = extract_running_payload(output)
-    if looks_like_cli_error(payload) and not payload_is_importable(payload):
+    kind = classify_running_payload(payload)
+    if kind == "rejected":
         raise RuntimeError(f"{READ_ERROR}: el equipo rechazó 'show config running'.")
-    if not payload:
+    if kind == "empty":
         raise RuntimeError(f"{READ_ERROR}: la salida estaba vacía.")
-    if payload_is_brace_format(payload) and not payload_is_importable(payload):
+    if kind == "brace":
+        try:
+            payload = brace_config_to_set(payload)
+        except BraceConfigError as exc:
+            raise RuntimeError(f"{IMPORT_ERROR}: se recibió formato de llaves; {exc}.") from None
+        kind = "set"
+    if kind not in {"set", "xml"}:
         raise RuntimeError(
-            f"{IMPORT_ERROR}: el CLI devolvió el formato de llaves. "
-            "Hace falta la running-config en XML o en comandos set."
+            f"{IMPORT_ERROR}: se recibió {describe_running_kind(kind)}. "
+            "Hace falta la running-config en set, XML o formato de llaves."
         )
     try:
         parsed = parse_config_file(payload.encode("utf-8"), kind_hint)
-    except ConfigFileError as exc:
-        raise RuntimeError(f"{IMPORT_ERROR}: {exc}") from None
+    except ConfigFileError:
+        raise RuntimeError(
+            f"{IMPORT_ERROR}: se recibió {describe_running_kind(kind)}, pero no se pudo interpretar."
+        ) from None
     except Exception:  # noqa: BLE001
         raise RuntimeError(f"{IMPORT_ERROR}.") from None
     finally:

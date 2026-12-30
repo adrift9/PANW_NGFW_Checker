@@ -1,9 +1,13 @@
 from pathlib import Path
 
-from app.parsers.config_file import parse_config_file
 from app.ssh.live import LivePanosSession
 from app.ssh.mock import FIREWALL_RUNNING, PANORAMA_BRANCH, PANORAMA_SHARED, PANORAMA_TEMPLATE, MockPanosSession
-from app.ssh.running_config import extract_running_payload, import_running_config
+from app.ssh.running_config import (
+    brace_config_to_set,
+    classify_running_payload,
+    extract_running_payload,
+    import_running_config,
+)
 
 FIXTURES = Path(__file__).parent / "fixtures"
 PSK = "SYNTHETIC-PSK-MARKER"
@@ -50,13 +54,143 @@ def test_cli_xml_running_config_parses_like_a_file():
     assert HASH not in repr(inventory)
 
 
-def test_brace_running_config_is_rejected():
-    raw = "admin@pa-lab> show config running\nconfig {\n  devices {\n    localhost.localdomain {\n    }\n  }\n}\n"
+FIREWALL_BRACE = """
+config {
+  mgt-config {
+    users {
+      admin {
+        phash SYNTHETIC-HASH-MARKER;
+      }
+    }
+  }
+  devices {
+    localhost.localdomain {
+      deviceconfig {
+        system {
+          hostname pa-brace;
+        }
+      }
+      network {
+        interface {
+          ethernet {
+            ethernet1/1 {
+              layer3 {
+                ip 203.0.113.1/24;
+              }
+              comment WAN;
+            }
+            ethernet1/2 {
+              layer3 {
+                ip 10.10.10.1/24;
+              }
+            }
+          }
+        }
+        virtual-router {
+          default {
+            interface [ ethernet1/1 ethernet1/2 ];
+          }
+        }
+        ike {
+          gateway {
+            GW-HQ {
+              authentication {
+                pre-shared-key {
+                  key SYNTHETIC-PSK-MARKER;
+                }
+              }
+            }
+          }
+        }
+      }
+      vsys {
+        vsys1 {
+          zone {
+            trust {
+              network {
+                layer3 ethernet1/2;
+              }
+            }
+            untrust {
+              network {
+                layer3 ethernet1/1;
+              }
+            }
+          }
+          address {
+            WEB-01 {
+              ip-netmask 10.10.10.10/32;
+              description "servidor web";
+            }
+          }
+          rulebase {
+            security {
+              rules {
+                Allow-Web {
+                  from trust;
+                  to untrust;
+                  source any;
+                  destination WEB-01;
+                  application any;
+                  service application-default;
+                  action allow;
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+""".strip()
+
+
+def test_brace_running_config_imports_inventory():
+    raw = f"admin@pa-lab> show config running\n{FIREWALL_BRACE}\nadmin@pa-lab>"
+    payload = extract_running_payload(raw)
+    assert classify_running_payload(payload) == "brace"
+    converted = brace_config_to_set(payload)
+    assert converted.startswith("set ")
+    assert "SYNTHETIC-PSK-MARKER" in converted
+    imported = import_running_config(raw, kind_hint="firewall", system={"hostname": "pa-lab"})
+    inventory = imported.fetch_inventory()
+    assert "WEB-01" in inventory["addresses"]
+    assert inventory["addresses"]["WEB-01"]["value"] == "10.10.10.10/32"
+    assert "Allow-Web" in inventory["security_rules"]
+    assert inventory["interfaces"]["ethernet1/1"]["comment"] == "WAN"
+    assert "ethernet1/1" in inventory["virtual_routers"]["default"]["interfaces"]
+    assert inventory["ike_gateways"]["GW-HQ"]["auth_type"] == "pre-shared-key"
+    blob = repr(inventory)
+    assert PSK not in blob
+    assert HASH not in blob
+    exported = imported.export_set(scope="full")
+    assert PSK not in exported["text"]
+    assert HASH not in exported["text"]
+
+
+def test_incomplete_brace_running_config_reports_format_without_contents():
+    raw = "admin@pa-lab> show config running\nconfig {\n  devices {\n    localhost.localdomain {\n"
     try:
         import_running_config(raw, kind_hint="firewall")
-        raise AssertionError("el formato de llaves no debería importarse")
+        raise AssertionError("unas llaves incompletas no deberían importarse")
     except RuntimeError as exc:
-        assert "llaves" in str(exc) or "running-config" in str(exc)
+        message = str(exc)
+        assert "llaves" in message
+        assert "localhost.localdomain" not in message
+        assert "devices" not in message
+
+
+def test_unrecognized_running_config_names_the_format_only():
+    raw = "admin@pa-lab> show config running\nnot-a-config WEB-SECRET-VALUE\n"
+    try:
+        import_running_config(raw, kind_hint="firewall")
+        raise AssertionError("un formato desconocido no debería importarse")
+    except RuntimeError as exc:
+        message = str(exc)
+        assert "formato no reconocido" in message
+        assert "WEB-SECRET-VALUE" not in message
+        assert "not-a-config" not in message
 
 
 def test_mock_ssh_imports_running_config_inventory(client):
@@ -203,26 +337,41 @@ def test_live_session_reads_show_config_running_xml():
     assert PSK not in repr(inventory)
 
 
-def test_live_session_retries_xml_when_running_config_is_braces():
-    xml = fixture("firewall.xml").decode()
-
+def test_live_session_imports_brace_running_config_even_if_xml_format_is_ignored():
     class FakeConn:
         def __init__(self) -> None:
-            self.format = "set"
             self.commands: list[str] = []
 
         def send_command(self, command, **_kwargs):
             self.commands.append(command)
-            if command == "set cli config-output-format xml":
-                self.format = "xml"
-                return ""
-            if command == "set cli config-output-format set":
-                self.format = "set"
-                return ""
             if command == "show config running":
-                if self.format == "xml":
-                    return xml
-                return "config {\n  devices {\n  }\n}\n"
+                return f"admin@pa-lab(active)> show config running\n{FIREWALL_BRACE}\n"
+            return ""
+
+        def check_config_mode(self):
+            return False
+
+        def disconnect(self):
+            return None
+
+    session = LivePanosSession(host="192.0.2.10", username="admin", password="x")
+    fake = FakeConn()
+    session._conn = fake
+    session.kind = "firewall"
+    session.system_info = {"hostname": "pa-lab"}
+    session.refresh_running_config()
+    inventory = session.fetch_inventory()
+    assert "show config running" in fake.commands
+    assert "set cli config-output-format xml" not in fake.commands
+    assert "WEB-01" in inventory["addresses"]
+    assert PSK not in repr(inventory)
+
+
+def test_live_session_reports_unrecognized_running_config_without_contents():
+    class FakeConn:
+        def send_command(self, command, **_kwargs):
+            if command == "show config running":
+                return "admin@pa-lab> show config running\nnot-a-config WEB-SECRET-VALUE\n"
             return ""
 
         def check_config_mode(self):
@@ -235,10 +384,14 @@ def test_live_session_retries_xml_when_running_config_is_braces():
     session._conn = FakeConn()
     session.kind = "firewall"
     session.system_info = {"hostname": "pa-lab"}
-    text = session.read_running_config()
-    assert "<config" in text
-    parsed = parse_config_file(extract_running_payload(text).encode(), "firewall")
-    assert "WEB-01" in parsed.scopes["vsys1"][""]["addresses"]
+    try:
+        session.read_running_config()
+        raise AssertionError("debía fallar con un formato no reconocido")
+    except RuntimeError as exc:
+        message = str(exc)
+        assert "formato no reconocido" in message
+        assert "WEB-SECRET-VALUE" not in message
+        assert "not-a-config" not in message
 
 
 def test_panorama_set_dump_import():

@@ -14,10 +14,9 @@ from app.parsers.set_config import (
 )
 from app.ssh.running_config import (
     RunningConfigImportMixin,
+    classify_running_payload,
+    describe_running_kind,
     extract_running_payload,
-    looks_like_cli_error,
-    payload_is_brace_format,
-    payload_is_importable,
 )
 
 
@@ -126,10 +125,10 @@ class LivePanosSession(RunningConfigImportMixin):
         self._ensure_operational()
         self._prepare()
         output = self._op_long("show config running")
-        payload = extract_running_payload(output)
-        if payload_is_importable(payload):
+        kind = classify_running_payload(extract_running_payload(output))
+        if kind in {"set", "xml", "brace"}:
             return output
-        if looks_like_cli_error(output) and not payload_is_brace_format(payload):
+        if kind == "rejected":
             raise RuntimeError("El equipo rechazó 'show config running'. No se pudo leer la running-config.")
 
         xml_output = ""
@@ -141,12 +140,13 @@ class LivePanosSession(RunningConfigImportMixin):
                 self._op("set cli config-output-format set")
             except Exception:  # noqa: BLE001
                 pass
-        xml_payload = extract_running_payload(xml_output)
-        if payload_is_importable(xml_payload):
+        xml_kind = classify_running_payload(extract_running_payload(xml_output))
+        if xml_kind in {"set", "xml", "brace"}:
             return xml_output
+        received = xml_kind if xml_kind != "unknown" else kind
         raise RuntimeError(
-            "No se pudo leer la running-config en formato set o XML. "
-            "El inventario no se puede importar."
+            "No se pudo leer la running-config: se recibió "
+            f"{describe_running_kind(received)}. El inventario no se puede importar."
         )
 
     def apply_commands(self, commands: list[str]) -> str:
