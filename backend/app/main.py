@@ -197,6 +197,7 @@ def inventory(
     location: str = Query(default="local"),
     device_group: str | None = Query(default=None),
     rulebase: str = Query(default="rulebase"),
+    template: str | None = Query(default=None),
     pa_session: str | None = Cookie(default=None),
 ) -> dict[str, Any]:
     require_app(pa_session)
@@ -207,6 +208,7 @@ def inventory(
             location=location,
             device_group=device_group,
             rulebase=rulebase,
+            template=template,
         )
     except Exception as exc:  # noqa: BLE001
         raise HTTPException(status_code=400, detail=str(exc)) from exc

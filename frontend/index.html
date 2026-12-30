@@ -149,6 +149,10 @@
                 <option value="rulebase">rulebase local</option>
               </select>
             </label>
+            <label id="inventory-template-wrap" class="hidden">
+              Template
+              <select id="inventory-template"></select>
+            </label>
             <label class="grow">
               Buscar
               <input id="inventory-search" placeholder="Nombre, IP, zona..." />
@@ -173,6 +177,56 @@
           <div class="card">
             <h3>NAT</h3>
             <div id="table-nat"></div>
+          </div>
+          <div class="card">
+            <h3>Zonas</h3>
+            <div id="table-zones" class="table-wrap"></div>
+          </div>
+          <div class="card">
+            <h3>Interfaces</h3>
+            <div id="table-interfaces" class="table-wrap"></div>
+          </div>
+          <div class="grid two">
+            <div class="card">
+              <h3>Virtual routers</h3>
+              <div id="table-virtual-routers" class="table-wrap"></div>
+            </div>
+            <div class="card">
+              <h3>Rutas estáticas</h3>
+              <div id="table-static-routes" class="table-wrap"></div>
+            </div>
+          </div>
+          <div class="grid two">
+            <div class="card">
+              <h3>BGP</h3>
+              <div id="table-bgp" class="table-wrap"></div>
+            </div>
+            <div class="card">
+              <h3>OSPF</h3>
+              <div id="table-ospf" class="table-wrap"></div>
+            </div>
+          </div>
+          <div class="card">
+            <h3>Túneles IPSec</h3>
+            <div id="table-ipsec" class="table-wrap"></div>
+          </div>
+          <div class="grid two">
+            <div class="card">
+              <h3>Gateways IKE</h3>
+              <div id="table-ike" class="table-wrap"></div>
+            </div>
+            <div class="card">
+              <h3>Interfaces de túnel</h3>
+              <div id="table-tunnel-ifaces" class="table-wrap"></div>
+            </div>
+          </div>
+          <div class="card">
+            <h3>Perfiles de red</h3>
+            <div id="table-profiles" class="table-wrap"></div>
+          </div>
+          <div class="card">
+            <h3>SD-WAN</h3>
+            <div id="table-sdwan" class="table-wrap"></div>
           </div>
         </section>
 

@@ -10,14 +10,14 @@ const state = {
 
 const titles = {
   connections: ["Conexiones", "Elige cómo cargar la configuración: por SSH o desde un fichero."],
-  inventory: ["Inventario", "Objetos, políticas de seguridad y NAT leídos por SSH."],
+  inventory: ["Inventario", "Objetos, políticas, NAT y red leídos por SSH."],
   changes: ["Cambios", "Genera instrucciones CLI a partir de un formulario."],
   review: ["Revisión", "Aplica al candidate, haz commit y, en Panorama, push."],
   history: ["Historial", "Operaciones locales sin passwords."],
 };
 
 const fileSubtitles = {
-  inventory: "Objetos, políticas de seguridad y NAT leídos del fichero.",
+  inventory: "Objetos, políticas, NAT y red leídos del fichero.",
   review: "Revisa y copia los comandos generados.",
   history: "El CLI generado en modo fichero solo se conserva mientras el fichero siga cargado.",
 };
@@ -163,7 +163,12 @@ function resetWorkspace() {
   state.job = null;
   $("inventory-search").value = "";
   $("system-box").textContent = EMPTY_INVENTORY;
-  ["table-addresses", "table-services", "table-security", "table-nat"].forEach((id) => {
+  [
+    "table-addresses", "table-services", "table-security", "table-nat",
+    "table-zones", "table-interfaces", "table-virtual-routers", "table-static-routes",
+    "table-bgp", "table-ospf", "table-ipsec", "table-ike", "table-tunnel-ifaces",
+    "table-profiles", "table-sdwan",
+  ].forEach((id) => {
     $(id).innerHTML = "";
   });
   renderReview();
@@ -193,8 +198,11 @@ function fillContextSelects() {
   const select = $("inventory-context");
   if (!session.connected) {
     select.innerHTML = `<option value="">Sin conexión</option>`;
+    $("inventory-template-wrap").classList.add("hidden");
     return;
   }
+  const templateWrap = $("inventory-template-wrap");
+  const templateSelect = $("inventory-template");
   if (session.kind === "panorama") {
     const groups = (session.device_groups || []).map((name) => `<option value="dg:${esc(name)}">Device-group ${esc(name)}</option>`);
     select.innerHTML = [`<option value="shared">Shared</option>`, ...groups].join("");
@@ -204,12 +212,19 @@ function fillContextSelects() {
       $("inventory-rulebase").value = "pre-rulebase";
       if (session.default_scope) select.value = session.default_scope;
     }
+    const templates = session.templates || [];
+    templateWrap.classList.toggle("hidden", !templates.length);
+    templateSelect.innerHTML = templates.map((name) => `<option value="${esc(name)}">${esc(name)}</option>`).join("")
+      || `<option value="">Sin templates</option>`;
+    if (session.default_template) templateSelect.value = session.default_template;
   } else {
     const vsys = session.vsys && session.vsys.length ? session.vsys : ["vsys1"];
     select.innerHTML = vsys.map((name) => `<option value="vsys:${esc(name)}">${esc(name)}</option>`).join("");
     $("inventory-rulebase").querySelector('option[value="rulebase"]').hidden = false;
     $("inventory-rulebase").value = "rulebase";
     $("inventory-rulebase").disabled = true;
+    templateWrap.classList.add("hidden");
+    templateSelect.innerHTML = "";
   }
 }
 
@@ -223,6 +238,7 @@ function currentContext() {
     location: "local",
     device_group: null,
     rulebase: $("inventory-rulebase").value || "rulebase",
+    template: $("inventory-template").value || null,
   };
   if (session.kind === "panorama") {
     if (raw === "shared") {
@@ -262,6 +278,7 @@ function renderInventory() {
       inventory.kind === "panorama" ? "Panorama" : "Firewall",
       sys["sw-version"] ? `PAN-OS ${sys["sw-version"]}` : "",
       describeContext({ ...inventory.context, device_kind: inventory.kind }),
+      inventory.context && inventory.context.template ? `template ${inventory.context.template}` : "",
     ].filter(Boolean).join(" · ");
     $("system-box").innerHTML = `<div><strong>${esc(sys.hostname || state.session.filename || "fichero")}</strong> · ${esc(parts)} · zonas ${zones}</div>`;
   } else {
@@ -314,6 +331,148 @@ function renderInventory() {
     { label: "To", value: (row) => (row.to || []).join(", ") },
     { label: "Destination", value: (row) => (row.destination || []).join(", ") },
     { label: "Traducción", value: (row) => row["source-translation"] || row["destination-translation"] || "" },
+  ]);
+
+  const join = (value) => (Array.isArray(value) ? value.join(", ") : value || "");
+  const zoneRows = Object.values(inventory.zone_details || {}).filter((item) =>
+    matches(`${item.name} ${item.type || ""} ${join(item.interfaces)} ${item.zone_protection_profile || ""} ${item.log_setting || ""} ${item.user_id || ""}`, query)
+  );
+  $("table-zones").innerHTML = renderTable(zoneRows, [
+    { label: "Zona", value: (row) => row.name },
+    { label: "Tipo", value: (row) => row.type || "" },
+    { label: "Interfaces", value: (row) => join(row.interfaces) },
+    { label: "Protección", value: (row) => row.zone_protection_profile || "" },
+    { label: "Log", value: (row) => row.log_setting || "" },
+    { label: "User-ID", value: (row) => row.user_id || "" },
+  ]);
+
+  const interfaces = Object.values(inventory.interfaces || {}).filter((item) =>
+    matches(`${item.name} ${item.kind || ""} ${item.mode || ""} ${join(item.ip)} ${item.zone || ""} ${item.virtual_router || ""} ${item.comment || ""} ${item.aggregate || ""} ${join(item.members)}`, query)
+  );
+  $("table-interfaces").innerHTML = renderTable(interfaces, [
+    { label: "Interfaz", value: (row) => row.name },
+    { label: "Tipo", value: (row) => row.kind || "" },
+    { label: "Modo", value: (row) => row.mode || "" },
+    { label: "IP", value: (row) => join(row.ip) },
+    { label: "Zona", value: (row) => row.zone || "" },
+    { label: "Virtual router", value: (row) => row.virtual_router || "" },
+    { label: "Perfil mgmt", value: (row) => row.management_profile || "" },
+    { label: "MTU", value: (row) => row.mtu || "" },
+    { label: "Enlace", value: (row) => [row.link_speed, row.link_duplex, row.link_state].filter(Boolean).join(" / ") },
+    { label: "Agregado", value: (row) => row.aggregate || join(row.members) },
+    { label: "Comentario", value: (row) => row.comment || "" },
+  ]);
+
+  const routers = Object.values(inventory.virtual_routers || {}).filter((item) =>
+    matches(`${item.name} ${join(item.interfaces)} ${(item.bgp && item.bgp.router_id) || ""} ${(item.ospf && item.ospf.router_id) || ""}`, query)
+  );
+  $("table-virtual-routers").innerHTML = renderTable(routers, [
+    { label: "Virtual router", value: (row) => row.name },
+    { label: "Interfaces", value: (row) => join(row.interfaces) },
+    { label: "BGP router-id / AS", value: (row) => row.bgp ? `${row.bgp.router_id || ""} / ${row.bgp.local_as || ""}` : "" },
+    { label: "OSPF router-id", value: (row) => (row.ospf && row.ospf.router_id) || "" },
+  ]);
+
+  const routes = Object.values(inventory.static_routes || {}).filter((item) =>
+    matches(`${item.name} ${item.virtual_router || ""} ${item.destination || ""} ${item.nexthop || ""} ${item.interface || ""}`, query)
+  );
+  $("table-static-routes").innerHTML = renderTable(routes, [
+    { label: "Ruta", value: (row) => row.name },
+    { label: "VR", value: (row) => row.virtual_router || "" },
+    { label: "Destino", value: (row) => row.destination || "" },
+    { label: "Next hop", value: (row) => [row.nexthop_type, row.nexthop].filter(Boolean).join(" ") },
+    { label: "Interfaz", value: (row) => row.interface || "" },
+    { label: "Métrica", value: (row) => row.metric || "" },
+    { label: "Distancia", value: (row) => row.admin_dist || "" },
+    { label: "Activa", value: (row) => row.enabled || "" },
+  ]);
+
+  const bgp = Object.values(inventory.bgp_peers || {}).filter((item) =>
+    matches(`${item.name} ${item.peer_address || ""} ${item.remote_as || ""} ${item.virtual_router || ""}`, query)
+  );
+  $("table-bgp").innerHTML = renderTable(bgp, [
+    { label: "Peer", value: (row) => row.name },
+    { label: "VR", value: (row) => row.virtual_router || "" },
+    { label: "Dirección", value: (row) => row.peer_address || "" },
+    { label: "AS remoto", value: (row) => row.remote_as || "" },
+    { label: "Grupo", value: (row) => row.peer_group || "" },
+  ]);
+
+  const ospf = Object.values(inventory.ospf_areas || {}).filter((item) =>
+    matches(`${item.name} ${item.virtual_router || ""} ${join(item.interfaces)}`, query)
+  );
+  $("table-ospf").innerHTML = renderTable(ospf, [
+    { label: "Área", value: (row) => row.name },
+    { label: "VR", value: (row) => row.virtual_router || "" },
+    { label: "Interfaces", value: (row) => join(row.interfaces) },
+  ]);
+
+  const ipsec = Object.values(inventory.ipsec_tunnels || {}).filter((item) =>
+    matches(JSON.stringify(item), query)
+  );
+  $("table-ipsec").innerHTML = renderTable(ipsec, [
+    { label: "Túnel", value: (row) => row.name },
+    { label: "Interfaz", value: (row) => row.tunnel_interface || "" },
+    { label: "Gateway IKE", value: (row) => row.ike_gateway || "" },
+    { label: "Perfil crypto", value: (row) => row.crypto_profile || "" },
+    { label: "Proxy IDs", value: (row) => Object.values(row.proxy_ids || {}).map((proxy) => `${proxy.name}: ${proxy.local || ""} → ${proxy.remote || ""}`).join("; ") },
+    { label: "Monitor", value: (row) => [row.tunnel_monitor, row.tunnel_monitor_dest, row.tunnel_monitor_profile].filter(Boolean).join(" / ") },
+  ]);
+
+  const ike = Object.values(inventory.ike_gateways || {}).filter((item) =>
+    matches(`${item.name} ${item.peer_address || ""} ${item.local_interface || ""} ${item.auth_type || ""}`, query)
+  );
+  $("table-ike").innerHTML = renderTable(ike, [
+    { label: "Gateway", value: (row) => row.name },
+    { label: "Peer", value: (row) => row.peer_address || "" },
+    { label: "Interfaz local", value: (row) => row.local_interface || "" },
+    { label: "IP local", value: (row) => row.local_ip || "" },
+    { label: "Crypto IKE", value: (row) => row.ike_crypto_profile || "" },
+    { label: "Autenticación", value: (row) => row.auth_type || "" },
+  ]);
+
+  const tunnelIfaces = Object.values(inventory.tunnel_interfaces || {}).filter((item) =>
+    matches(`${item.name} ${join(item.ip)} ${item.zone || ""} ${item.comment || ""}`, query)
+  );
+  $("table-tunnel-ifaces").innerHTML = renderTable(tunnelIfaces, [
+    { label: "Interfaz", value: (row) => row.name },
+    { label: "IP", value: (row) => join(row.ip) },
+    { label: "Zona", value: (row) => row.zone || "" },
+    { label: "VR", value: (row) => row.virtual_router || "" },
+    { label: "Comentario", value: (row) => row.comment || "" },
+  ]);
+
+  const profiles = [
+    ...Object.values(inventory.interface_mgmt_profiles || {}).map((item) => ({ ...item, kind: "interface-management", detail: join(item.services) })),
+    ...Object.values(inventory.zone_protection_profiles || {}).map((item) => ({ ...item, kind: "zone-protection", detail: join(item.flood) })),
+    ...Object.values(inventory.monitor_profiles || {}).map((item) => ({ ...item, kind: "monitor", detail: [item.interval, item.threshold, item.action].filter(Boolean).join(" / ") })),
+    ...Object.values(inventory.ike_crypto_profiles || {}).map((item) => ({ ...item, kind: "ike-crypto", detail: `${join(item.encryption)} ${join(item.hash)} ${join(item.dh_group)}`.trim() })),
+    ...Object.values(inventory.ipsec_crypto_profiles || {}).map((item) => ({ ...item, kind: "ipsec-crypto", detail: `${join(item.encryption)} ${join(item.authentication)} ${join(item.dh_group)}`.trim() })),
+    ...Object.values(inventory.sdwan_path_quality_profiles || {}).map((item) => ({ ...item, kind: "sdwan-path-quality", detail: join(item.summary) })),
+    ...Object.values(inventory.sdwan_traffic_distribution_profiles || {}).map((item) => ({ ...item, kind: "sdwan-traffic-distribution", detail: join(item.summary) })),
+    ...Object.values(inventory.sdwan_saas_quality_profiles || {}).map((item) => ({ ...item, kind: "sdwan-saas-quality", detail: join(item.summary) })),
+    ...Object.values(inventory.sdwan_error_correction_profiles || {}).map((item) => ({ ...item, kind: "sdwan-error-correction", detail: join(item.summary) })),
+  ].filter((item) => matches(`${item.name} ${item.kind} ${item.detail}`, query));
+  $("table-profiles").innerHTML = renderTable(profiles, [
+    { label: "Perfil", value: (row) => row.name },
+    { label: "Tipo", value: (row) => row.kind },
+    { label: "Detalle", value: (row) => row.detail },
+  ]);
+
+  const sdwan = [
+    ...Object.values(inventory.sdwan_interfaces || {}),
+    ...Object.values(inventory.sdwan_interface_profiles || {}).map((item) => ({
+      name: item.name, profile: item.name, link_tag: item.link_tag, link_type: item.link_type,
+      upload: item.upload, download: item.download, enable: "perfil",
+    })),
+  ].filter((item) => matches(`${item.name} ${item.profile || ""} ${item.link_tag || ""} ${item.link_type || ""}`, query));
+  $("table-sdwan").innerHTML = renderTable(sdwan, [
+    { label: "Nombre", value: (row) => row.name },
+    { label: "Perfil", value: (row) => row.profile || "" },
+    { label: "Link tag", value: (row) => row.link_tag || "" },
+    { label: "Link type", value: (row) => row.link_type || "" },
+    { label: "Subida", value: (row) => row.upload || "" },
+    { label: "Bajada", value: (row) => row.download || "" },
   ]);
 }
 
@@ -655,6 +814,7 @@ async function loadInventory() {
   });
   if (context.vsys) params.set("vsys", context.vsys);
   if (context.device_group) params.set("device_group", context.device_group);
+  if (context.template) params.set("template", context.template);
   try {
     const inventory = await api(`/api/inventory?${params.toString()}`);
     if (request !== state.inventoryRequest) return;
@@ -666,7 +826,7 @@ async function loadInventory() {
 }
 
 $("refresh-inventory").addEventListener("click", loadInventory);
-["inventory-context", "inventory-rulebase"].forEach((id) => {
+["inventory-context", "inventory-rulebase", "inventory-template"].forEach((id) => {
   $(id).addEventListener("change", () => {
     if (isFileMode()) loadInventory();
   });

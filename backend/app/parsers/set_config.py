@@ -4,6 +4,8 @@ import re
 import shlex
 from typing import Any, Iterable
 
+from app.parsers.network import contains_secret, empty_network, finalize_network, ingest_network_tokens
+
 
 LIST_FIELDS = {
     "from",
@@ -81,8 +83,32 @@ def parse_device_groups(output: str) -> list[str]:
     return groups
 
 
+def parse_templates(output: str) -> list[str]:
+    names: list[str] = []
+    for raw in output.splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        lowered = line.lower()
+        if (
+            lowered.startswith("template")
+            or lowered.startswith("name")
+            or lowered.startswith("templates")
+            or set(line) <= {"-", "="}
+        ):
+            continue
+        parts = line.split()
+        if parts[0].lower() == "set" and len(parts) >= 3 and parts[1].lower() == "template":
+            token = parts[2].strip("\"'")
+        else:
+            token = parts[0].strip(":")
+        if token and token not in names and token.lower() not in {"shared", "total", "none", "config"}:
+            names.append(token)
+    return names
+
+
 def empty_inventory() -> dict[str, Any]:
-    return {
+    inventory = {
         "addresses": {},
         "address_groups": {},
         "services": {},
@@ -92,6 +118,8 @@ def empty_inventory() -> dict[str, Any]:
         "zones": [],
         "raw": [],
     }
+    inventory.update(empty_network())
+    return inventory
 
 
 def parse_set_tokens(commands: Iterable[list[str]]) -> dict[str, Any]:
@@ -102,8 +130,12 @@ def parse_set_tokens(commands: Iterable[list[str]]) -> dict[str, Any]:
     seen: dict[tuple[int, str], set[str]] = {}
     for tokens in commands:
         if len(tokens) >= 2:
+            if contains_secret(tokens):
+                ingest_network_tokens(tokens, inventory, zones)
+                continue
             _ingest_tokens(tokens, inventory, zones, seen)
     inventory["zones"] = sorted(zones)
+    finalize_network(inventory)
     return inventory
 
 
@@ -115,13 +147,17 @@ def parse_set_config(output: str) -> dict[str, Any]:
         line = raw.strip()
         if not line.startswith("set "):
             continue
-        inventory["raw"].append(line)
         tokens = tokenize(line)
         if len(tokens) < 3:
             continue
+        if contains_secret(tokens[1:]):
+            ingest_network_tokens(tokens[1:], inventory, zones)
+            continue
+        inventory["raw"].append(line)
         _ingest_tokens(tokens[1:], inventory, zones)
 
     inventory["zones"] = sorted(zones)
+    finalize_network(inventory)
     return inventory
 
 
@@ -132,11 +168,13 @@ def _ingest_tokens(
     seen: dict[tuple[int, str], set[str]] | None = None,
 ) -> None:
     idx = 0
-    if tokens[idx] == "vsys" and len(tokens) > 2:
+    if tokens[idx] == "template" and len(tokens) > 3 and tokens[2] == "config":
+        idx = 3
+    if idx < len(tokens) and tokens[idx] == "vsys" and len(tokens) > idx + 2:
         idx += 2
-    elif tokens[idx] == "shared":
+    elif idx < len(tokens) and tokens[idx] == "shared":
         idx += 1
-    elif tokens[idx] == "device-group" and len(tokens) > 2:
+    elif idx < len(tokens) and tokens[idx] == "device-group" and len(tokens) > idx + 2:
         idx += 2
 
     if idx >= len(tokens):
@@ -144,6 +182,10 @@ def _ingest_tokens(
 
     head = tokens[idx]
     rest = tokens[idx + 1 :]
+
+    if head in {"zone", "network"}:
+        ingest_network_tokens(tokens, inventory, zones)
+        return
 
     if head == "address" and rest:
         _upsert_object(inventory["addresses"], rest[0], rest[1:], seen)
@@ -156,9 +198,6 @@ def _ingest_tokens(
         return
     if head == "service-group" and rest:
         _upsert_object(inventory["service_groups"], rest[0], rest[1:], seen)
-        return
-    if head == "zone" and rest:
-        zones.add(rest[0])
         return
     if head in {"rulebase", "pre-rulebase", "post-rulebase"} and len(rest) >= 3:
         rule_type = rest[0]

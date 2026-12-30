@@ -1,7 +1,7 @@
 """Parse an uploaded PAN-OS configuration (XML export or `set` CLI) into inventories.
 
 Only the fields needed for the inventory are kept. Everything else in the file
-(admin hashes, keys, network settings) is discarded while parsing.
+(admin hashes, keys, pre-shared keys, certificate contents) is discarded while parsing.
 """
 
 from __future__ import annotations
@@ -14,6 +14,7 @@ from typing import Any
 from xml.etree.ElementTree import Element, TreeBuilder
 from xml.parsers import expat
 
+from app.parsers.network import NETWORK_BUCKETS, contains_secret
 from app.parsers.set_config import LIST_FIELDS, parse_set_tokens
 
 MAX_XML_DEPTH = 100
@@ -54,6 +55,10 @@ PANOS_SET_ROOTS = {
     "external-list", "schedule", "log-collector-group", "readonly", "import",
     "display-name", "devices",
 }
+SECRET_XML_TAGS = {
+    "phash", "password", "passwd", "secret", "private-key", "passphrase",
+    "community", "bind-password", "public-key",
+}
 PANORAMA_SET_ROOTS = {"device-group", "template", "template-stack", "log-collector-group", "readonly"}
 FIREWALL_SET_ROOTS = {*OBJECT_KINDS, "zone", "vsys", "rulebase", "network"}
 
@@ -73,7 +78,9 @@ class ParsedConfig:
     vsys: list[str] = field(default_factory=list)
     multi_vsys: bool = False
     device_groups: list[str] = field(default_factory=list)
+    templates: list[str] = field(default_factory=list)
     # firewall: {vsys: {"": inventory}}; panorama: {scope: {"": objects, rulebase: rules}}
+    # panorama templates: {"tpl:<name>": {"": network inventory}}
     scopes: dict[str, dict[str, dict[str, Any]]] = field(default_factory=dict)
     notices: list[str] = field(default_factory=list)
 
@@ -207,14 +214,27 @@ def _members(node: Element) -> list[str]:
 
 def _flatten(node: Element, path: list[str]) -> list[list[str]]:
     """Return one token path per leaf below `node`, in `set` CLI order."""
+    if node.tag in SECRET_XML_TAGS or (path and path[-1] in SECRET_XML_TAGS):
+        return []
+    if node.tag == "key" and path and path[-1] == "pre-shared-key":
+        return []
+    if node.tag == "pre-shared-key":
+        return [list(path)] if path else []
     children = list(node)
     if not children:
         value = _text(node)
+        if value.startswith("-----BEGIN"):
+            return []
         return [[*path, value]] if value else ([list(path)] if path else [])
     if all(child.tag == "member" for child in children):
-        return [[*path, *_members(node)]]
+        members = [value for value in _members(node) if not value.startswith("-----BEGIN")]
+        return [[*path, *members]] if members else ([list(path)] if path else [])
     result: list[list[str]] = []
     for child in children:
+        if child.tag in SECRET_XML_TAGS:
+            continue
+        if child.tag == "key" and path and path[-1] == "pre-shared-key":
+            continue
         step = [child.get("name", "")] if child.tag == "entry" else [child.tag]
         result.extend(_flatten(child, [*path, *step]))
     return result
@@ -260,12 +280,41 @@ def _merge_paths(paths: list[list[str]]) -> list[str]:
     return merged
 
 
+def _zone_commands(node: Element | None) -> list[list[str]]:
+    commands: list[list[str]] = []
+    for name, entry in _entries(node, "zone"):
+        paths = _flatten(entry, ["zone", name])
+        commands.extend(path for path in paths if path and not contains_secret(path))
+        if not paths:
+            commands.append(["zone", name])
+    return commands
+
+
+def _network_commands(node: Element | None) -> list[list[str]]:
+    if node is None:
+        return []
+    network = node.find("network") if node.tag != "network" else node
+    if network is None:
+        return []
+    return [path for path in _flatten(network, ["network"]) if path and not contains_secret(path)]
+
+
+def _template_device(entry: Element) -> Element | None:
+    config = entry.find("config")
+    if config is None:
+        return None
+    devices = _entries(config, "devices")
+    if devices:
+        return devices[0][1]
+    return config
+
+
 def _scope_commands(node: Element | None, rulebases: tuple[str, ...], zones: bool = False) -> dict[str, list[list[str]]]:
     scope: dict[str, list[list[str]]] = {"": []}
     if node is None:
         return scope
     if zones:
-        scope[""].extend(["zone", name] for name, _ in _entries(node, "zone"))
+        scope[""].extend(_zone_commands(node))
     for kind in OBJECT_KINDS:
         for name, entry in _entries(node, kind):
             scope[""].extend(_entry_commands([kind, name], entry, OBJECT_FIELDS[kind]))
@@ -306,6 +355,7 @@ def _parse_xml(data: bytes, hint: str | None) -> ParsedConfig:
 
     vsys_entries = _entries(device, "vsys")
     group_entries = _entries(device, "device-group")
+    template_entries = _entries(device, "template")
     panorama_markers = (
         has("device-group")
         or has("template")
@@ -339,19 +389,34 @@ def _parse_xml(data: bytes, hint: str | None) -> ParsedConfig:
         for name, entry in group_entries:
             parsed.device_groups.append(name)
             commands[f"dg:{name}"] = _scope_commands(entry, PANORAMA_RULEBASES)
+        for name, entry in template_entries:
+            parsed.templates.append(name)
+            commands[f"tpl:{name}"] = {"": _template_network_commands(entry)}
     else:
+        network = _network_commands(device)
         for name, entry in vsys_entries:
             parsed.vsys.append(name)
             commands[name] = _scope_commands(entry, ("rulebase",), zones=True)
+            commands[name][""].extend(network)
         if not parsed.vsys:
             parsed.vsys = ["vsys1"]
-            commands["vsys1"] = {"": []}
+            commands["vsys1"] = {"": list(network)}
         flag = _text(device, "deviceconfig/setting/management/multi-vsys") == "yes"
         parsed.multi_vsys = flag or len(parsed.vsys) > 1
         skipped = sum(len(_entries(shared, kind_)) for kind_ in OBJECT_KINDS)
         if skipped:
             parsed.notices.append(_shared_notice(skipped))
     return _finish(parsed, commands)
+
+
+def _template_network_commands(entry: Element) -> list[list[str]]:
+    device = _template_device(entry)
+    commands = _network_commands(device)
+    if device is None:
+        return commands
+    for _, vsys in _entries(device, "vsys"):
+        commands.extend(_zone_commands(vsys))
+    return commands
 
 
 # --------------------------------------------------------------------------- set
@@ -392,6 +457,8 @@ def _parse_set(text: str, hint: str | None) -> ParsedConfig:
     items: list[tuple[str, str, str, list[str]]] = []
     groups: dict[str, None] = {}
     vsys_names: dict[str, None] = {}
+    templates: dict[str, None] = {}
+    network_commands: list[list[str]] = []
 
     for raw in text.splitlines():
         tokens = _set_tokens(raw)
@@ -422,8 +489,25 @@ def _parse_set(text: str, hint: str | None) -> ParsedConfig:
         elif head == "vsys" and len(tokens) >= 2:
             scope, name, rest = "vsys", tokens[1], tokens[2:]
             vsys_names[name] = None
+        elif head == "template" and len(tokens) >= 4 and tokens[2] == "config":
+            scope, name, rest = "tpl", tokens[1], tokens[3:]
+            templates[name] = None
+            panorama_markers = True
+            if rest and rest[0] == "vsys" and len(rest) >= 3:
+                rest = rest[2:]
         else:
             scope, name, rest = "local", "", tokens
+
+        if rest and rest[0] == "network":
+            if contains_secret(rest):
+                rest = _redact_secret_command(rest)
+                if rest is None:
+                    continue
+            if scope in {"local", "vsys"}:
+                network_commands.append(rest)
+            elif scope == "tpl":
+                items.append((scope, name, "", rest))
+            continue
 
         rulebase = _relevant(rest)
         if rulebase is not None:
@@ -451,9 +535,16 @@ def _parse_set(text: str, hint: str | None) -> ParsedConfig:
     if kind == "panorama":
         commands["shared"] = {"": []}
         parsed.device_groups = list(groups)
+        parsed.templates = list(templates)
         for name in groups:
             commands[f"dg:{name}"] = {"": []}
+        for name in templates:
+            commands[f"tpl:{name}"] = {"": []}
         for scope, name, rulebase, rest in items:
+            if scope == "tpl":
+                if rest and rest[0] in {"zone", "network"}:
+                    commands[f"tpl:{name}"][""].append(rest)
+                continue
             if rest[0] == "zone" or rulebase == "rulebase":
                 continue
             if scope == "shared":
@@ -463,12 +554,14 @@ def _parse_set(text: str, hint: str | None) -> ParsedConfig:
     else:
         parsed.vsys = list(vsys_names) or ["vsys1"]
         parsed.multi_vsys = bool(vsys_names)
-        commands = {name: {"": []} for name in parsed.vsys}
+        commands = {name: {"": list(network_commands)} for name in parsed.vsys}
         skipped: set[tuple[str, str]] = set()
         for scope, name, rulebase, rest in items:
             if scope == "shared":
                 if rest[0] in OBJECT_KINDS:
                     skipped.add((rest[0], rest[1]))
+            elif scope == "tpl":
+                continue
             elif rulebase in ("", "rulebase"):
                 target = name if scope == "vsys" else parsed.vsys[0]
                 commands[target][""].append(rest)
@@ -477,13 +570,27 @@ def _parse_set(text: str, hint: str | None) -> ParsedConfig:
     return _finish(parsed, commands)
 
 
+def _redact_secret_command(tokens: list[str]) -> list[str] | None:
+    """Keep IKE PSK auth type and drop the secret; drop every other secret command."""
+    if "ike" in tokens and "gateway" in tokens and "pre-shared-key" in tokens:
+        cut = tokens.index("pre-shared-key") + 1
+        return tokens[:cut]
+    return None
+
+
 def _relevant(rest: list[str]) -> str | None:
     """Return the rulebase bucket for an inventory command, or None to drop it."""
-    if len(rest) < 2:
+    if not rest:
         return None
     head = rest[0]
     if head == "zone":
+        if contains_secret(rest):
+            return None
         return ""
+    if head == "network":
+        return None
+    if len(rest) < 2:
+        return None
     if head in OBJECT_KINDS:
         if len(rest) > 2 and rest[2] not in OBJECT_FIELDS[head]:
             return None
@@ -553,4 +660,18 @@ def _finish(parsed: ParsedConfig, commands: Commands) -> ParsedConfig:
             parsed.scopes[scope][bucket] = parse_set_tokens(_merge_translations(tokens))
     if not total:
         parsed.notices.append("El fichero no contiene objetos, reglas de seguridad ni reglas NAT.")
+    elif not _has_inventory(parsed):
+        parsed.notices.append("El fichero no contiene objetos, reglas ni secciones de red reconocibles.")
     return parsed
+
+
+def _has_inventory(parsed: ParsedConfig) -> bool:
+    buckets = (
+        "addresses", "address_groups", "services", "service_groups",
+        "security_rules", "nat_rules", "zones", *NETWORK_BUCKETS,
+    )
+    for scopes in parsed.scopes.values():
+        for inventory in scopes.values():
+            if any(inventory.get(bucket) for bucket in buckets):
+                return True
+    return False

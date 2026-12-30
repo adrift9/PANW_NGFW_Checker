@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from copy import deepcopy
 from typing import Any
 
 from app.parsers.set_config import parse_set_config
@@ -31,6 +30,89 @@ set rulebase nat rules Outbound-NAT source any
 set rulebase nat rules Outbound-NAT destination any
 set rulebase nat rules Outbound-NAT service any
 set rulebase nat rules Outbound-NAT source-translation dynamic-ip-and-port interface-address interface ethernet1/1
+set zone trust enable-user-identification yes
+set zone trust network zone-protection-profile ZP-Default
+set zone trust network log-setting default
+set zone untrust network zone-protection-profile ZP-Untrust
+set zone dmz network log-setting default
+set network interface ethernet ethernet1/1 layer3 ip 203.0.113.1/24
+set network interface ethernet ethernet1/1 layer3 mtu 1500
+set network interface ethernet ethernet1/1 layer3 interface-management-profile MGMT-PING
+set network interface ethernet ethernet1/1 layer3 sdwan-link-settings enable yes
+set network interface ethernet ethernet1/1 layer3 sdwan-link-settings sdwan-interface-profile SDWAN-INET
+set network interface ethernet ethernet1/1 comment WAN
+set network interface ethernet ethernet1/1 link-speed auto
+set network interface ethernet ethernet1/1 link-duplex auto
+set network interface ethernet ethernet1/1 link-state auto
+set network interface ethernet ethernet1/2 layer3 ip 10.10.10.1/24
+set network interface ethernet ethernet1/2 comment LAN
+set network interface ethernet ethernet1/3 layer3 ip 10.10.20.1/24
+set network interface ethernet ethernet1/4 aggregate-group ae1
+set network interface ethernet ethernet1/5 aggregate-group ae1
+set network interface aggregate-ethernet ae1 layer3 ip 10.10.30.1/24
+set network interface aggregate-ethernet ae1 comment LAG-LAN
+set network interface ethernet ethernet1/2 layer3 units ethernet1/2.100 tag 100
+set network interface ethernet ethernet1/2 layer3 units ethernet1/2.100 ip 10.10.100.1/24
+set network interface ethernet ethernet1/2 layer3 units ethernet1/2.100 comment VLAN-100
+set network interface loopback units loopback.1 ip 10.255.0.1/32
+set network interface tunnel units tunnel.1 ip 10.255.1.1/30
+set network interface tunnel units tunnel.1 comment IPSec-HQ
+set network interface vlan units vlan.10 ip 10.10.10.254/24
+set network interface vlan units vlan.10 comment VLAN-usuarios
+set network virtual-router default interface ethernet1/1
+set network virtual-router default interface ethernet1/2
+set network virtual-router default interface ethernet1/3
+set network virtual-router default interface ae1
+set network virtual-router default interface tunnel.1
+set network virtual-router default interface loopback.1
+set network virtual-router default routing-table ip static-route default destination 0.0.0.0/0
+set network virtual-router default routing-table ip static-route default nexthop ip-address 203.0.113.254
+set network virtual-router default routing-table ip static-route default interface ethernet1/1
+set network virtual-router default routing-table ip static-route default metric 10
+set network virtual-router default routing-table ip static-route default admin-dist 10
+set network virtual-router default protocol bgp enable yes
+set network virtual-router default protocol bgp router-id 10.255.0.1
+set network virtual-router default protocol bgp local-as 65000
+set network virtual-router default protocol bgp peer-group IBGP peer PEER-HQ peer-address ip 198.51.100.1
+set network virtual-router default protocol bgp peer-group IBGP peer PEER-HQ peer-as 65001
+set network virtual-router default protocol ospf enable yes
+set network virtual-router default protocol ospf router-id 10.255.0.1
+set network virtual-router default protocol ospf area 0.0.0.0 interface ethernet1/2
+set network ike crypto-profiles ike-crypto-profiles IKE-AES encryption aes-256-cbc
+set network ike crypto-profiles ike-crypto-profiles IKE-AES hash sha256
+set network ike crypto-profiles ike-crypto-profiles IKE-AES dh-group group14
+set network ike crypto-profiles ike-crypto-profiles IKE-AES lifetime hours 8
+set network ike crypto-profiles ipsec-crypto-profiles IPSEC-AES esp encryption aes-256-cbc
+set network ike crypto-profiles ipsec-crypto-profiles IPSEC-AES esp authentication sha256
+set network ike crypto-profiles ipsec-crypto-profiles IPSEC-AES dh-group group14
+set network ike crypto-profiles ipsec-crypto-profiles IPSEC-AES lifetime hours 1
+set network ike gateway GW-HQ peer-address ip 198.51.100.1
+set network ike gateway GW-HQ local-address interface ethernet1/1
+set network ike gateway GW-HQ local-address ip 203.0.113.1/24
+set network ike gateway GW-HQ authentication pre-shared-key key SYNTHETIC-PSK-MARKER
+set network ike gateway GW-HQ protocol ikev2 ike-crypto-profile IKE-AES
+set network tunnel ipsec IPSEC-HQ tunnel-interface tunnel.1
+set network tunnel ipsec IPSEC-HQ auto-key ike-gateway GW-HQ
+set network tunnel ipsec IPSEC-HQ auto-key ipsec-crypto-profile IPSEC-AES
+set network tunnel ipsec IPSEC-HQ auto-key proxy-id PROXY-HQ local 10.10.10.0/24
+set network tunnel ipsec IPSEC-HQ auto-key proxy-id PROXY-HQ remote 10.20.20.0/24
+set network tunnel ipsec IPSEC-HQ tunnel-monitor enable yes
+set network tunnel ipsec IPSEC-HQ tunnel-monitor destination-ip 10.20.20.1
+set network tunnel ipsec IPSEC-HQ tunnel-monitor tunnel-monitor-profile default
+set network profiles interface-management-profile MGMT-PING ping yes
+set network profiles interface-management-profile MGMT-PING https yes
+set network profiles interface-management-profile MGMT-PING ssh yes
+set network profiles zone-protection-profile ZP-Default flood tcp-syn enable yes
+set network profiles zone-protection-profile ZP-Untrust flood udp enable yes
+set network profiles monitor-profile default interval 3
+set network profiles monitor-profile default threshold 5
+set network profiles monitor-profile default action wait-recover
+set network profiles sdwan-interface-profile SDWAN-INET link-tag INET
+set network profiles sdwan-interface-profile SDWAN-INET link-type ADSL/DSL
+set network profiles sdwan-interface-profile SDWAN-INET maximum-download 100
+set network profiles sdwan-interface-profile SDWAN-INET maximum-upload 20
+set network profiles sdwan-path-quality-profile PQ-Default latency 100
+set network profiles sdwan-traffic-distribution-profile TD-Default traffic-distribution best-available-path
 """.strip()
 
 PANORAMA_SHARED = """
@@ -63,6 +145,41 @@ set device-group Branch post-rulebase security rules Deny-Rest service any
 set device-group Branch post-rulebase security rules Deny-Rest action deny
 """.strip()
 
+PANORAMA_TEMPLATE = """
+set template TPL-Branch config vsys vsys1 zone trust network layer3 ethernet1/2
+set template TPL-Branch config vsys vsys1 zone untrust network layer3 ethernet1/1
+set template TPL-Branch config vsys vsys1 zone trust enable-user-identification yes
+set template TPL-Branch config vsys vsys1 zone trust network log-setting default
+set template TPL-Branch config network interface ethernet ethernet1/1 layer3 ip 198.51.100.10/24
+set template TPL-Branch config network interface ethernet ethernet1/1 comment WAN-Sucursal
+set template TPL-Branch config network interface ethernet ethernet1/1 layer3 sdwan-link-settings enable yes
+set template TPL-Branch config network interface ethernet ethernet1/1 layer3 sdwan-link-settings sdwan-interface-profile SDWAN-BB
+set template TPL-Branch config network interface ethernet ethernet1/2 layer3 ip 10.20.20.1/24
+set template TPL-Branch config network interface tunnel units tunnel.1 comment IPSec-CPD
+set template TPL-Branch config network virtual-router default interface ethernet1/1
+set template TPL-Branch config network virtual-router default interface ethernet1/2
+set template TPL-Branch config network virtual-router default interface tunnel.1
+set template TPL-Branch config network virtual-router default routing-table ip static-route default destination 0.0.0.0/0
+set template TPL-Branch config network virtual-router default routing-table ip static-route default nexthop ip-address 198.51.100.1
+set template TPL-Branch config network virtual-router default routing-table ip static-route default interface ethernet1/1
+set template TPL-Branch config network ike crypto-profiles ike-crypto-profiles IKE-BR encryption aes-256-cbc
+set template TPL-Branch config network ike crypto-profiles ike-crypto-profiles IKE-BR hash sha256
+set template TPL-Branch config network ike crypto-profiles ipsec-crypto-profiles IPSEC-BR esp encryption aes-256-cbc
+set template TPL-Branch config network ike crypto-profiles ipsec-crypto-profiles IPSEC-BR esp authentication sha256
+set template TPL-Branch config network ike gateway GW-CPD peer-address ip 203.0.113.1
+set template TPL-Branch config network ike gateway GW-CPD local-address interface ethernet1/1
+set template TPL-Branch config network ike gateway GW-CPD authentication pre-shared-key key SYNTHETIC-PSK-MARKER
+set template TPL-Branch config network ike gateway GW-CPD protocol ikev2 ike-crypto-profile IKE-BR
+set template TPL-Branch config network tunnel ipsec IPSEC-CPD tunnel-interface tunnel.1
+set template TPL-Branch config network tunnel ipsec IPSEC-CPD auto-key ike-gateway GW-CPD
+set template TPL-Branch config network tunnel ipsec IPSEC-CPD auto-key ipsec-crypto-profile IPSEC-BR
+set template TPL-Branch config network profiles interface-management-profile MGMT-BR ping yes
+set template TPL-Branch config network profiles sdwan-interface-profile SDWAN-BB link-tag BB
+set template TPL-Branch config network profiles sdwan-interface-profile SDWAN-BB link-type ADSL/DSL
+set template TPL-Branch config network profiles sdwan-interface-profile SDWAN-BB maximum-download 50
+set template TPL-Branch config network profiles sdwan-interface-profile SDWAN-BB maximum-upload 10
+""".strip()
+
 
 class MockPanosSession:
     def __init__(
@@ -82,6 +199,7 @@ class MockPanosSession:
         self.system_info: dict[str, str] = {}
         self.vsys: list[str] = []
         self.device_groups: list[str] = []
+        self.templates: list[str] = []
         self.running = ""
         self.candidate = ""
 
@@ -98,7 +216,8 @@ class MockPanosSession:
                 "serial": "PANOMOCK01",
             }
             self.device_groups = ["Branch", "Datacenter"]
-            self.running = "\n".join([PANORAMA_SHARED, PANORAMA_BRANCH])
+            self.templates = ["TPL-Branch"]
+            self.running = "\n".join([PANORAMA_SHARED, PANORAMA_BRANCH, PANORAMA_TEMPLATE])
         else:
             self.system_info = {
                 "hostname": "pa-lab",
@@ -123,6 +242,8 @@ class MockPanosSession:
             "system": self.system_info,
             "vsys": self.vsys,
             "device_groups": self.device_groups,
+            "templates": self.templates,
+            "default_template": self.templates[0] if self.templates else "",
             "multi_vsys": len(self.vsys) > 1,
             "mock": True,
         }
@@ -134,19 +255,30 @@ class MockPanosSession:
         location: str = "local",
         device_group: str | None = None,
         rulebase: str = "rulebase",
+        template: str | None = None,
     ) -> dict[str, Any]:
         self._ensure()
+        selected = None
+        if self.kind == "panorama":
+            if template:
+                if template not in self.templates:
+                    raise RuntimeError("Ese template no existe en Panorama")
+                selected = template
+            elif self.templates:
+                selected = self.templates[0]
         inventory = parse_set_config(self.candidate)
         if self.kind == "panorama":
-            inventory = _filter_panorama(inventory, location, device_group, rulebase)
+            inventory = _filter_panorama(inventory, location, device_group, rulebase, selected, self.candidate)
         inventory["context"] = {
             "vsys": vsys,
             "location": location,
             "device_group": device_group,
             "rulebase": rulebase,
+            "template": selected,
         }
         inventory["system"] = self.system_info
         inventory["kind"] = self.kind
+        inventory["templates"] = list(self.templates)
         return inventory
 
     def apply_commands(self, commands: list[str]) -> str:
@@ -197,23 +329,28 @@ def _filter_panorama(
     location: str,
     device_group: str | None,
     rulebase: str,
+    template: str | None,
+    candidate: str,
 ) -> dict[str, Any]:
-    filtered = deepcopy(inventory)
     rb = rulebase if rulebase != "rulebase" else "pre-rulebase"
     raw = []
-    for line in inventory.get("raw", []):
-        if location == "shared" and line.startswith("set shared "):
-            if "pre-rulebase" in line or "post-rulebase" in line:
-                if rb in line:
-                    raw.append(line)
+    for line in candidate.splitlines():
+        stripped = line.strip()
+        if location == "shared" and stripped.startswith("set shared "):
+            if "pre-rulebase" in stripped or "post-rulebase" in stripped:
+                if rb in stripped:
+                    raw.append(stripped)
             else:
-                raw.append(line)
-        elif location == "device-group" and device_group and f"device-group {device_group} " in line:
-            if "pre-rulebase" in line or "post-rulebase" in line:
-                if rb in line:
-                    raw.append(line)
+                raw.append(stripped)
+        elif location == "device-group" and device_group and f"device-group {device_group} " in stripped:
+            if "pre-rulebase" in stripped or "post-rulebase" in stripped:
+                if rb in stripped:
+                    raw.append(stripped)
             else:
-                raw.append(line)
+                raw.append(stripped)
+        elif template and stripped.startswith(f"set template {template} "):
+            raw.append(stripped)
     parsed = parse_set_config("\n".join(raw))
-    parsed["zones"] = inventory.get("zones", [])
+    if not parsed.get("zones"):
+        parsed["zones"] = []
     return parsed
