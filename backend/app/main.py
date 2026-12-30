@@ -191,6 +191,38 @@ def session_status(pa_session: str | None = Cookie(default=None)) -> dict[str, A
     return {"connected": True, "mock_ssh": settings.mock_ssh, **runtime.device_meta}
 
 
+@app.get("/api/export/set")
+def export_set(
+    scope: str = Query(default="context"),
+    vsys: str | None = Query(default=None),
+    location: str = Query(default="local"),
+    device_group: str | None = Query(default=None),
+    rulebase: str = Query(default="rulebase"),
+    template: str | None = Query(default=None),
+    pa_session: str | None = Cookie(default=None),
+) -> dict[str, Any]:
+    require_app(pa_session)
+    if scope not in {"context", "full"}:
+        raise HTTPException(status_code=400, detail="El alcance del export debe ser context o full")
+    session = require_device()
+    exporter = getattr(session, "export_set", None)
+    if exporter is None:
+        raise HTTPException(status_code=400, detail="Esta sesión no puede exportar la configuración")
+    try:
+        return exporter(
+            scope=scope,
+            vsys=vsys,
+            location=location,
+            device_group=device_group,
+            rulebase=rulebase,
+            template=template,
+        )
+    except HTTPException:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 @app.get("/api/inventory")
 def inventory(
     vsys: str | None = Query(default=None),

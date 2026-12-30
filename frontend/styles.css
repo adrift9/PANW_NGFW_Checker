@@ -125,6 +125,18 @@ pre {
 }
 .warning { color: var(--warn); }
 .ok { color: var(--ok); }
+.banner-warn {
+  background: #3a2a12;
+  border: 1px solid var(--warn);
+  color: #ffe2a8;
+  border-radius: 12px;
+  padding: 0.85rem 1rem;
+  font-weight: 650;
+}
+.export-bar { grid-template-columns: minmax(220px, 280px) auto; align-items: end; }
+.export-actions { display: flex; gap: 0.6rem; flex-wrap: wrap; }
+#inventory-error { color: var(--danger); }
+#export-preview { max-height: 420px; overflow: auto; }
 .actions { grid-template-columns: 1fr; }
 .actions button:disabled { opacity: 0.45; cursor: not-allowed; }
 
@@ -157,6 +169,6 @@ pre {
 #session-label { overflow-wrap: anywhere; }
 
 @media (max-width: 980px) {
-  .app-shell, .grid.two, .grid.three, .toolbar, .source-tabs { grid-template-columns: 1fr; }
+  .app-shell, .grid.two, .grid.three, .toolbar, .source-tabs, .export-bar { grid-template-columns: 1fr; }
   .sidebar { border-right: 0; border-bottom: 1px solid var(--line); }
 }

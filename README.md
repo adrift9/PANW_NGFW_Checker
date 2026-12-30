@@ -8,6 +8,7 @@ Herramienta web para conectarse por SSH a firewalls PAN-OS y a Panorama, leer ob
 - Dos formas de cargar la configuración: sesión SSH o subida de un fichero (XML o comandos `set`).
 - Lee inventario: direcciones, grupos, servicios, reglas de seguridad y NAT.
 - También lee la red: zonas, interfaces, virtual routers, IPSec, perfiles de red y SD-WAN.
+- Exporta la configuración cargada a comandos `set` para aplicarla en otro equipo.
 - En Panorama trabaja sobre `shared` o un device-group, con `pre-rulebase` o `post-rulebase`, y elige un template para la red.
 - Genera comandos `set` / `delete`.
 - Aplica al **candidate** solo tras confirmación.
@@ -39,7 +40,7 @@ El contenedor tiene que poder alcanzar el puerto SSH de management del firewall 
 | Variable | Uso |
 | --- | --- |
 | `APP_PASSWORD` | Si tiene valor, la UI pide login. Vacío = sin login, solo laboratorio. |
-| `MOCK_SSH` | `true` simula un firewall y un Panorama en memoria, sin SSH real. |
+| `MOCK_SSH` | `true` simula un firewall y un Panorama en memoria. No contacta ningún equipo real. |
 | `DATABASE_PATH` | SQLite de perfiles e historial. |
 | `APP_PORT` | Puerto publicado, por defecto `8080`. |
 | `MAX_CONFIG_UPLOAD_MB` | Tamaño máximo del fichero de configuración, por defecto `20` MB. |
@@ -51,14 +52,16 @@ Para una demo sin equipo real:
 MOCK_SSH=true
 ```
 
-Luego crea un perfil cualquiera, conecta con cualquier password no vacío y pulsa **Leer del equipo**. Si el host contiene `pano`, el mock responde como Panorama.
+Luego crea un perfil cualquiera, conecta con cualquier password no vacío y pulsa **Leer del equipo**. Si el host contiene `pano`, el simulador responde como Panorama.
+
+Con `MOCK_SSH=true` la aplicación **no abre SSH** hacia el host del perfil. El simulador se identifica como `pa-lab` o `panorama-lab`. La interfaz muestra el aviso **Modo simulado (MOCK_SSH=true): no se ha conectado a ningún equipo real** y la pastilla **Modo simulado**.
 
 ## Uso real por SSH
 
 1. Deja `MOCK_SSH=false`.
 2. Crea un perfil con la IP de management, usuario y tipo (firewall o Panorama).
-3. Conecta con el password SSH. No se guarda.
-4. Lee el inventario. En Panorama elige el device-group o `shared` y el template cuya red quieres revisar.
+3. Conecta con el password SSH. No se guarda. Si la conexión es real, el estado muestra el hostname, modelo, serial y versión PAN-OS que devolvió el equipo. Si `show system info` no trae hostname o el equipo rechaza un comando, la conexión falla.
+4. Lee el inventario. En Panorama elige el device-group o `shared` y el template cuya red quieres revisar. Si la lectura falla, el error aparece en la vista Inventario.
 5. En **Cambios**, genera el CLI.
 6. En **Revisión**: aplicar candidate, commit y, si es Panorama, push al device-group.
 
@@ -125,6 +128,43 @@ Además de objetos y políticas, el inventario recoge lo necesario para revisar 
 Por SSH, en un firewall se lee `show network …` y `show zone`. En Panorama la red vive en templates: `show template <nombre> config network …` y `show template <nombre> config vsys vsys1 zone …`. El selector **Template** del inventario elige cuál se muestra, igual que el device-group elige la política.
 
 Si la autenticación IKE usa clave precompartida, el inventario guarda solo el tipo `pre-shared-key`. No se recogen claves, passwords, claves privadas, contenido de certificados, comunidades SNMP ni hashes.
+
+## Exportar SET para migrar
+
+En **Inventario**, **Exportar SET** genera los comandos de la configuración cargada (sesión SSH o fichero). Puedes elegir:
+
+- **Contexto actual**: el vsys, o en Panorama el `shared` o device-group seleccionado, más la red del template elegido.
+- **Configuración completa**: en un firewall, todos los vsys; en Panorama, `shared`, todos los device-groups y el template seleccionado.
+
+El panel muestra los comandos, los avisos, **Copiar** y **Descargar .txt**. El export no incluye secretos. Si un gateway IKE usa clave precompartida, aparece una línea `# PENDIENTE:` y un aviso para sustituir el marcador.
+
+Orden de aplicación:
+
+1. Tags, si se recogieron
+2. Objetos de dirección y grupos
+3. Servicios y grupos de servicios
+4. Perfiles de red (gestión de interfaz, protección de zona, crypto IKE/IPSec, monitor, SD-WAN)
+5. Interfaces (ethernet, agregados, loopback, túnel, VLAN y subinterfaces)
+6. Zonas
+7. Virtual routers, rutas estáticas, BGP y OSPF
+8. Gateways IKE
+9. Túneles IPSec
+10. Ajustes SD-WAN de interfaz
+11. Reglas de seguridad (pre/post o rulebase local) y NAT, en su orden original
+
+Los prefijos son los mismos que usa el generador de CLI: `vsys vsysX` solo en firewalls multi-vsys, `shared` o `device-group X` en Panorama, y `template X config ...` para la red de Panorama.
+
+Por SSH se intenta leer `show` en formato `set` y, si no es posible, se regenera desde el inventario. Con un fichero se regenera a partir de lo parseado. El fichero subido sigue sin persistirse ni registrarse.
+
+### Aplicar el export en otro firewall
+
+1. En el equipo destino: `set cli config-output-format set`
+2. Entra en modo configuración (`configure`)
+3. Pega los comandos exportados
+4. Completa las líneas `# PENDIENTE:` (claves precompartidas y cualquier otro secreto)
+5. Revisa el candidate (`show` / `validate`) y haz commit cuando el resultado sea el esperado
+
+No pegues el export en un equipo de producción sin revisar interfaces, rutas y reglas.
 
 ## Fuera de esta versión
 

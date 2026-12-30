@@ -53,12 +53,8 @@ SECRET_MARKERS = {
     "bind-password",
     "authentication-key",
     "encryption-key",
-    "md5",
-    "sha1",
-    "sha256",
-    "sha384",
-    "sha512",
 }
+HASH_ALGORITHMS = {"md5", "sha1", "sha256", "sha384", "sha512"}
 
 
 def empty_network() -> dict[str, Any]:
@@ -70,6 +66,12 @@ def contains_secret(tokens: list[str]) -> bool:
     lowered = [token.lower() for token in tokens]
     if any(token in SECRET_MARKERS for token in lowered):
         return True
+    # Algorithm names such as sha256 are not secrets; a following digest or key is.
+    for index, token in enumerate(lowered):
+        if token in HASH_ALGORITHMS and index + 1 < len(tokens):
+            nxt = tokens[index + 1]
+            if nxt.lower() not in HASH_ALGORITHMS and len(nxt) > 16:
+                return True
     if "pre-shared-key" in lowered and "key" in lowered:
         return True
     if any(token.startswith("-----begin") for token in lowered):

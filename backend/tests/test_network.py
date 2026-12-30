@@ -48,7 +48,9 @@ def _assert_firewall_network(inv: dict) -> None:
     assert inv["ipsec_tunnels"]["IPSEC-HQ"]["tunnel_interface"] == "tunnel.1"
     assert inv["ipsec_tunnels"]["IPSEC-HQ"]["crypto_profile"] == "IPSEC-AES"
     assert "IKE-AES" in inv["ike_crypto_profiles"]
+    assert "sha256" in (inv["ike_crypto_profiles"]["IKE-AES"].get("hash") or [])
     assert "IPSEC-AES" in inv["ipsec_crypto_profiles"]
+    assert "sha256" in (inv["ipsec_crypto_profiles"]["IPSEC-AES"].get("authentication") or [])
     assert "MGMT-PING" in inv["interface_mgmt_profiles"]
     assert inv["sdwan_interfaces"]["ethernet1/1"]["link_tag"] == "INET"
     assert inv["sdwan_interface_profiles"]["SDWAN-INET"]["download"] == "100"

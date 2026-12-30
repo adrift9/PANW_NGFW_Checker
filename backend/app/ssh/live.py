@@ -5,6 +5,7 @@ from typing import Any
 from netmiko import ConnectHandler
 from netmiko.exceptions import NetmikoAuthenticationException, NetmikoTimeoutException
 
+from app.cli.export import build_export_payload, export_from_inventory, export_from_show, merge_exports
 from app.parsers.set_config import (
     detect_kind,
     parse_device_groups,
@@ -12,6 +13,7 @@ from app.parsers.set_config import (
     parse_system_info,
     parse_templates,
     parse_vsys_list,
+    require_system_identity,
 )
 
 
@@ -53,9 +55,13 @@ class LivePanosSession:
         except Exception as exc:  # noqa: BLE001
             raise RuntimeError(f"No se pudo abrir la sesión SSH: {exc}") from exc
 
-        self._prepare()
-        info_out = self._op("show system info")
-        self.system_info = parse_system_info(info_out)
+        try:
+            self._prepare()
+            info_out = self._op("show system info")
+            self.system_info = require_system_identity(info_out)
+        except Exception:
+            self.disconnect()
+            raise
         detected = detect_kind(self.system_info)
         self.kind = detected
         if self.kind == "panorama":
@@ -133,6 +139,194 @@ class LivePanosSession:
         inventory["templates"] = list(self.templates)
         return inventory
 
+    def export_set(
+        self,
+        *,
+        scope: str = "context",
+        vsys: str | None = None,
+        location: str = "local",
+        device_group: str | None = None,
+        rulebase: str = "rulebase",
+        template: str | None = None,
+    ) -> dict[str, Any]:
+        self._ensure()
+        selected = self._resolve_template(template)
+        method = "show"
+        warnings: list[str] = []
+        try:
+            raw = self._fetch_export_show(scope, vsys, location, device_group, selected)
+            commands, warnings = export_from_show(raw)
+            if not commands:
+                raise RuntimeError("La salida show no contenía comandos set")
+        except Exception:  # noqa: BLE001
+            method = "inventory"
+            commands, warnings = self._export_from_inventories(
+                scope, vsys, location, device_group, rulebase, selected
+            )
+            warnings.insert(
+                0,
+                "No se pudo leer la configuración en formato set; el export se regeneró desde el inventario.",
+            )
+        return build_export_payload(
+            commands=commands,
+            warnings=warnings,
+            scope=scope,
+            source="ssh",
+            method=method,
+            kind=self.kind,
+            system=self.system_info,
+        )
+
+    def _fetch_export_show(
+        self,
+        scope: str,
+        vsys: str | None,
+        location: str,
+        device_group: str | None,
+        template: str | None,
+    ) -> str:
+        commands = self._export_show_commands(scope, vsys, location, device_group, template)
+        chunks: list[str] = []
+        self._enter_config()
+        try:
+            for command in commands:
+                output = self._config(command)
+                if _looks_like_error(output):
+                    continue
+                chunks.append(output)
+        finally:
+            self._exit_config()
+        return "\n".join(chunks)
+
+    def _export_from_inventories(
+        self,
+        scope: str,
+        vsys: str | None,
+        location: str,
+        device_group: str | None,
+        rulebase: str,
+        template: str | None,
+    ) -> tuple[list[str], list[str]]:
+        parts: list[tuple[list[str], list[str]]] = []
+        if self.kind == "panorama":
+            targets: list[tuple[str, str | None]]
+            if scope == "full":
+                targets = [("shared", None), *[("device-group", name) for name in self.device_groups]]
+            elif location == "shared":
+                targets = [("shared", None)]
+            else:
+                if not device_group:
+                    raise RuntimeError("Selecciona un device-group")
+                targets = [("device-group", device_group)]
+            include_network = True
+            for loc, group in targets:
+                pre = self.fetch_inventory(
+                    location=loc, device_group=group, rulebase="pre-rulebase", template=template
+                )
+                post = self.fetch_inventory(
+                    location=loc, device_group=group, rulebase="post-rulebase", template=template
+                )
+                parts.append(
+                    export_from_inventory(
+                        pre,
+                        kind="panorama",
+                        location=loc,
+                        device_group=group,
+                        template=template,
+                        include_network=include_network,
+                        extra_rule_inventories=[("pre-rulebase", pre), ("post-rulebase", post)],
+                    )
+                )
+                include_network = False
+        else:
+            names = list(self.vsys) if scope == "full" and self.vsys else [vsys or (self.vsys[0] if self.vsys else "vsys1")]
+            include_network = True
+            for name in names:
+                inventory = self.fetch_inventory(vsys=name, template=template)
+                parts.append(
+                    export_from_inventory(
+                        inventory,
+                        kind="firewall",
+                        vsys=name,
+                        multi_vsys=len(self.vsys) > 1,
+                        include_network=include_network,
+                    )
+                )
+                include_network = False
+        return merge_exports(parts)
+
+    def _export_show_commands(
+        self,
+        scope: str,
+        vsys: str | None,
+        location: str,
+        device_group: str | None,
+        template: str | None,
+    ) -> list[str]:
+        commands: list[str] = []
+        if self.kind == "panorama":
+            prefixes = ["shared"]
+            if scope == "full":
+                prefixes.extend(f"device-group {name}" for name in self.device_groups)
+            elif location == "device-group":
+                if not device_group:
+                    raise RuntimeError("Selecciona un device-group")
+                prefixes = [f"device-group {device_group}"]
+            elif location != "shared" and device_group:
+                prefixes = [f"device-group {device_group}"]
+            for prefix in prefixes:
+                commands.extend(
+                    [
+                        f"show {prefix} tag",
+                        f"show {prefix} address",
+                        f"show {prefix} address-group",
+                        f"show {prefix} service",
+                        f"show {prefix} service-group",
+                        f"show {prefix} pre-rulebase security rules",
+                        f"show {prefix} post-rulebase security rules",
+                        f"show {prefix} pre-rulebase nat rules",
+                        f"show {prefix} post-rulebase nat rules",
+                    ]
+                )
+            if template:
+                commands.extend(_panorama_network_shows(template))
+            return commands
+
+        names = list(self.vsys) if scope == "full" and len(self.vsys) > 1 else [vsys]
+        multi = len(self.vsys) > 1
+        if multi:
+            for name in names:
+                if not name:
+                    continue
+                prefix = f"vsys {name}"
+                commands.extend(
+                    [
+                        f"show {prefix} tag",
+                        f"show {prefix} address",
+                        f"show {prefix} address-group",
+                        f"show {prefix} service",
+                        f"show {prefix} service-group",
+                        f"show {prefix} zone",
+                        f"show {prefix} rulebase security rules",
+                        f"show {prefix} rulebase nat rules",
+                    ]
+                )
+        else:
+            commands.extend(
+                [
+                    "show tag",
+                    "show address",
+                    "show address-group",
+                    "show service",
+                    "show service-group",
+                    "show zone",
+                    "show rulebase security rules",
+                    "show rulebase nat rules",
+                ]
+            )
+        commands.extend(_firewall_network_shows())
+        return commands
+
     def _resolve_template(self, template: str | None) -> str | None:
         if self.kind != "panorama":
             return None
@@ -179,9 +373,10 @@ class LivePanosSession:
         return output
 
     def _prepare(self) -> None:
-        self._op("set cli pager off")
-        self._op("set cli scripting-mode on")
-        self._op("set cli config-output-format set")
+        for command in ("set cli pager off", "set cli scripting-mode on", "set cli config-output-format set"):
+            output = self._op(command)
+            if _looks_like_error(output):
+                raise RuntimeError(f"El equipo rechazó '{command}'. No se considera conectado.")
 
     def _show_commands(
         self,

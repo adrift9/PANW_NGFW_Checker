@@ -25,6 +25,18 @@ class PanosSession(Protocol):
     ) -> dict[str, Any]:
         ...
 
+    def export_set(
+        self,
+        *,
+        scope: str = "context",
+        vsys: str | None = None,
+        location: str = "local",
+        device_group: str | None = None,
+        rulebase: str = "rulebase",
+        template: str | None = None,
+    ) -> dict[str, Any]:
+        ...
+
     def apply_commands(self, commands: list[str]) -> str:
         ...
 

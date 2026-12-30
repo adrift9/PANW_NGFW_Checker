@@ -48,6 +48,9 @@
           </div>
           <span id="mode-pill" class="pill">SSH real</span>
         </header>
+        <div id="mock-banner" class="banner-warn hidden" role="alert">
+          Modo simulado (MOCK_SSH=true): no se ha conectado a ningún equipo real
+        </div>
 
         <section id="view-connections" class="view">
           <div class="source-tabs" role="tablist" aria-label="Origen de la configuración">
@@ -125,6 +128,10 @@
               </label>
               <button id="connect-btn" type="button">Probar y conectar</button>
               <p id="connect-status" class="muted"></p>
+              <p id="connect-device-info" class="muted hidden"></p>
+              <p id="connect-mock-warning" class="banner-warn hidden" role="alert">
+                Modo simulado (MOCK_SSH=true): no se ha conectado a ningún equipo real
+              </p>
             </div>
           </div>
 
@@ -159,7 +166,28 @@
             </label>
             <button id="refresh-inventory" type="button">Leer del equipo</button>
           </div>
+          <div class="card export-bar">
+            <label>
+              Exportar SET
+              <select id="export-scope">
+                <option value="context">Contexto actual</option>
+                <option value="full">Configuración completa</option>
+              </select>
+            </label>
+            <button id="export-set-btn" type="button">Exportar SET</button>
+          </div>
+          <div id="inventory-error" class="card error hidden" role="alert"></div>
           <div id="system-box" class="card muted">Conecta un equipo o sube un fichero para ver el inventario.</div>
+          <div id="export-panel" class="card hidden">
+            <h3>Comandos SET para migración</h3>
+            <p class="muted small">Pégalos en modo configuración tras <code>set cli config-output-format set</code>. Revisa el candidate y haz commit. Las líneas <code># PENDIENTE:</code> hay que completarlas a mano.</p>
+            <pre id="export-preview"></pre>
+            <div class="export-actions">
+              <button id="copy-export" class="secondary" type="button">Copiar</button>
+              <button id="download-export" class="secondary" type="button">Descargar .txt</button>
+            </div>
+            <div id="export-warnings" class="stack"></div>
+          </div>
           <div class="grid two">
             <div class="card">
               <h3>Objetos de dirección</h3>
