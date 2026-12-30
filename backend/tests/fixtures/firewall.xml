@@ -1,0 +1,115 @@
+<?xml version="1.0"?>
+<config version="11.1.0" urldb="paloaltonetworks" detail-version="11.1.2">
+  <mgt-config>
+    <users>
+      <entry name="admin"><phash>SYNTHETIC-HASH-MARKER</phash></entry>
+    </users>
+  </mgt-config>
+  <shared/>
+  <devices>
+    <entry name="localhost.localdomain">
+      <network><interface><ethernet><entry name="ethernet1/1"/></ethernet></interface></network>
+      <deviceconfig>
+        <system>
+          <hostname>fw-sintetico</hostname>
+          <ip-address>192.0.2.1</ip-address>
+        </system>
+      </deviceconfig>
+      <vsys>
+        <entry name="vsys1">
+          <zone>
+            <entry name="trust"><network><layer3><member>ethernet1/2</member></layer3></network></entry>
+            <entry name="untrust"><network><layer3><member>ethernet1/1</member></layer3></network></entry>
+            <entry name="dmz"/>
+          </zone>
+          <address>
+            <entry name="WEB-01">
+              <ip-netmask>10.0.0.10/32</ip-netmask>
+              <description>Servidor web "principal" &amp; backup</description>
+              <tag><member>prod</member></tag>
+            </entry>
+            <entry name="WEB-02"><ip-netmask>10.0.0.11/32</ip-netmask></entry>
+            <entry name="CLIENTES"><ip-range>10.0.1.10-10.0.1.50</ip-range></entry>
+            <entry name="UPDATES"><fqdn>updates.example.com</fqdn></entry>
+          </address>
+          <address-group>
+            <entry name="GRP-WEB"><static><member>WEB-01</member><member>WEB-02</member></static></entry>
+            <entry name="GRP-PROD"><dynamic><filter>'prod'</filter></dynamic></entry>
+          </address-group>
+          <service>
+            <entry name="SVC-8443">
+              <protocol><tcp><port>8443</port><override><no-timeout>yes</no-timeout></override></tcp></protocol>
+            </entry>
+            <entry name="SVC-DNS"><protocol><udp><port>53</port></udp></protocol></entry>
+          </service>
+          <service-group>
+            <entry name="SG-APP"><members><member>SVC-8443</member><member>SVC-DNS</member></members></entry>
+          </service-group>
+          <rulebase>
+            <security>
+              <rules>
+                <entry name="Allow-Web" uuid="00000000-0000-4000-8000-000000000001">
+                  <to><member>dmz</member></to>
+                  <from><member>untrust</member></from>
+                  <source><member>any</member></source>
+                  <destination><member>GRP-WEB</member></destination>
+                  <source-user><member>any</member></source-user>
+                  <category><member>any</member></category>
+                  <application><member>ssl</member><member>web-browsing</member></application>
+                  <service><member>application-default</member></service>
+                  <action>allow</action>
+                  <profile-setting><group><member>default</member></group></profile-setting>
+                  <log-end>yes</log-end>
+                </entry>
+                <entry name="Allow-Updates">
+                  <to><member>untrust</member></to>
+                  <from><member>trust</member></from>
+                  <source><member>CLIENTES</member></source>
+                  <destination><member>UPDATES</member></destination>
+                  <application><member>any</member></application>
+                  <service><member>SG-APP</member></service>
+                  <action>allow</action>
+                  <disabled>yes</disabled>
+                </entry>
+                <entry name="Deny-All">
+                  <to><member>any</member></to>
+                  <from><member>any</member></from>
+                  <source><member>any</member></source>
+                  <destination><member>any</member></destination>
+                  <application><member>any</member></application>
+                  <service><member>any</member></service>
+                  <action>deny</action>
+                </entry>
+              </rules>
+            </security>
+            <nat>
+              <rules>
+                <entry name="SNAT-Internet">
+                  <source-translation>
+                    <dynamic-ip-and-port><interface-address><interface>ethernet1/1</interface></interface-address></dynamic-ip-and-port>
+                  </source-translation>
+                  <to><member>untrust</member></to>
+                  <from><member>trust</member></from>
+                  <source><member>CLIENTES</member></source>
+                  <destination><member>any</member></destination>
+                  <service>any</service>
+                </entry>
+                <entry name="DNAT-Web">
+                  <destination-translation>
+                    <translated-address>WEB-01</translated-address>
+                    <translated-port>8443</translated-port>
+                  </destination-translation>
+                  <to><member>untrust</member></to>
+                  <from><member>untrust</member></from>
+                  <source><member>any</member></source>
+                  <destination><member>203.0.113.10</member></destination>
+                  <service>service-https</service>
+                </entry>
+              </rules>
+            </nat>
+          </rulebase>
+        </entry>
+      </vsys>
+    </entry>
+  </devices>
+</config>

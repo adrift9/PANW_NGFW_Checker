@@ -4,26 +4,52 @@ const state = {
   session: { connected: false },
   inventory: null,
   job: null,
+  view: "connections",
+  inventoryRequest: 0,
 };
 
 const titles = {
-  connections: ["Conexiones", "Guarda un firewall o Panorama y abre sesión SSH."],
+  connections: ["Conexiones", "Elige cómo cargar la configuración: por SSH o desde un fichero."],
   inventory: ["Inventario", "Objetos, políticas de seguridad y NAT leídos por SSH."],
   changes: ["Cambios", "Genera instrucciones CLI a partir de un formulario."],
   review: ["Revisión", "Aplica al candidate, haz commit y, en Panorama, push."],
   history: ["Historial", "Operaciones locales sin passwords."],
 };
 
+const fileSubtitles = {
+  inventory: "Objetos, políticas de seguridad y NAT leídos del fichero.",
+  review: "Revisa y copia los comandos generados.",
+  history: "El CLI generado en modo fichero solo se conserva mientras el fichero siga cargado.",
+};
+
+const EMPTY_INVENTORY = "Conecta un equipo o sube un fichero para ver el inventario.";
+
+function isFileMode() {
+  return Boolean(state.session.connected && state.session.source === "file");
+}
+
+function esc(value) {
+  return String(value ?? "").replace(/[&<>"']/g, (char) => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
+  })[char]);
+}
+
 async function api(path, options = {}) {
   const response = await fetch(path, {
     credentials: "include",
-    headers: { "Content-Type": "application/json", ...(options.headers || {}) },
     ...options,
+    headers: { "Content-Type": "application/json", ...(options.headers || {}) },
   });
   const text = await response.text();
-  const data = text ? JSON.parse(text) : {};
+  let data = {};
+  try {
+    data = text ? JSON.parse(text) : {};
+  } catch {
+    if (response.ok) throw new Error("Respuesta no válida del servidor");
+  }
   if (!response.ok) {
-    throw new Error(data.detail || "Error de API");
+    const detail = Array.isArray(data.detail) ? data.detail.map((item) => item.msg).join("; ") : data.detail;
+    throw new Error(detail || `Error de API (${response.status})`);
   }
   return data;
 }
@@ -32,27 +58,120 @@ function $(id) {
   return document.getElementById(id);
 }
 
+function updateSubtitle() {
+  $("view-subtitle").textContent = (isFileMode() && fileSubtitles[state.view]) || titles[state.view][1];
+}
+
 function show(view) {
+  state.view = view;
   document.querySelectorAll(".view").forEach((node) => node.classList.add("hidden"));
   document.querySelectorAll(".nav-btn").forEach((node) => node.classList.toggle("active", node.dataset.view === view));
   $(`view-${view}`).classList.remove("hidden");
   $("view-title").textContent = titles[view][0];
-  $("view-subtitle").textContent = titles[view][1];
+  updateSubtitle();
+  if (view === "changes") renderChangeContext();
   if (view === "history") loadHistory();
 }
 
+function selectSource(source) {
+  document.querySelectorAll(".source-tab").forEach((tab) => {
+    const active = tab.dataset.source === source;
+    tab.classList.toggle("active", active);
+    tab.setAttribute("aria-selected", String(active));
+    $(`source-${tab.dataset.source}`).classList.toggle("hidden", !active);
+  });
+}
+
+function describeContext(context) {
+  if (context.device_kind === "panorama") {
+    const scope = context.location === "shared" ? "shared" : `device-group ${context.device_group}`;
+    return `${scope} · ${context.rulebase}`;
+  }
+  return `${context.vsys || "vsys1"} · rulebase local`;
+}
+
+function renderChangeContext() {
+  const node = $("change-context");
+  node.classList.toggle("hidden", !isFileMode());
+  if (isFileMode()) {
+    node.textContent = `Contexto: ${describeContext(currentContext())}. Puedes cambiarlo en Inventario.`;
+  }
+}
+
+function renderUploadSummary() {
+  const body = $("upload-summary-body");
+  $("open-inventory").classList.toggle("hidden", !isFileMode());
+  if (!isFileMode()) {
+    body.textContent = "Todavía no has cargado ningún fichero.";
+    return;
+  }
+  const session = state.session;
+  const sys = session.system || {};
+  const totals = session.totals || {};
+  const scope = session.kind === "panorama"
+    ? `shared y ${(session.device_groups || []).length} device-groups`
+    : (session.vsys || []).join(", ");
+  const details = [
+    session.kind === "panorama" ? "Panorama" : "Firewall",
+    session.format === "xml" ? "XML" : "comandos set",
+    sys.hostname,
+    sys["sw-version"] ? `PAN-OS ${sys["sw-version"]}` : "",
+    scope,
+  ].filter(Boolean).join(" · ");
+  const labels = {
+    addresses: "Direcciones",
+    address_groups: "Grupos de direcciones",
+    services: "Servicios",
+    service_groups: "Grupos de servicios",
+    security_rules: "Reglas de seguridad",
+    nat_rules: "Reglas NAT",
+  };
+  body.innerHTML = `
+    <strong>${esc(session.filename)}</strong>
+    <div>${esc(details)}</div>
+    <div class="totals">${Object.entries(labels)
+      .map(([key, label]) => `<div><strong>${esc(totals[key] || 0)}</strong><span>${label}</span></div>`)
+      .join("")}</div>
+    ${(session.notices || []).map((notice) => `<p class="warning">${esc(notice)}</p>`).join("")}
+  `;
+}
+
 function setSessionLabel() {
+  const fileMode = isFileMode();
+  $("disconnect-btn").textContent = fileMode ? "Cerrar fichero" : "Desconectar";
+  $("refresh-inventory").textContent = fileMode ? "Cargar contexto" : "Leer del equipo";
+  if (state.health) {
+    $("mode-pill").textContent = fileMode ? "Modo fichero · solo lectura" : state.health.mock_ssh ? "Modo mock" : "SSH real";
+  }
+  updateSubtitle();
+  renderUploadSummary();
   if (!state.session.connected) {
-    $("session-label").textContent = "Sin conexión SSH";
+    $("session-label").textContent = "Sin configuración cargada";
     return;
   }
   const sys = state.session.system || {};
+  if (fileMode) {
+    $("session-label").textContent = [state.session.filename, state.session.kind, sys.hostname].filter(Boolean).join(" · ");
+    return;
+  }
   $("session-label").textContent = `${state.session.device_name || state.session.host} · ${state.session.kind} · ${sys.hostname || ""}`;
+}
+
+function resetWorkspace() {
+  state.inventoryRequest += 1;
+  state.inventory = null;
+  state.job = null;
+  $("inventory-search").value = "";
+  $("system-box").textContent = EMPTY_INVENTORY;
+  ["table-addresses", "table-services", "table-security", "table-nat"].forEach((id) => {
+    $(id).innerHTML = "";
+  });
+  renderReview();
 }
 
 function fillDeviceSelects() {
   const options = state.devices
-    .map((device) => `<option value="${device.id}">${device.name} (${device.host})</option>`)
+    .map((device) => `<option value="${esc(device.id)}">${esc(device.name)} (${esc(device.host)})</option>`)
     .join("");
   $("connect-device").innerHTML = options || `<option value="">No hay perfiles</option>`;
   $("device-list").innerHTML = state.devices
@@ -60,10 +179,10 @@ function fillDeviceSelects() {
       (device) => `
       <div class="row">
         <div>
-          <strong>${device.name}</strong>
-          <div class="muted">${device.kind} · ${device.username}@${device.host}:${device.port}</div>
+          <strong>${esc(device.name)}</strong>
+          <div class="muted">${esc(device.kind)} · ${esc(device.username)}@${esc(device.host)}:${esc(device.port)}</div>
         </div>
-        <button class="ghost" data-delete="${device.id}" type="button">Borrar</button>
+        <button class="ghost" data-delete="${esc(device.id)}" type="button">Borrar</button>
       </div>`
     )
     .join("") || `<p class="muted">Todavía no hay perfiles guardados.</p>`;
@@ -77,12 +196,18 @@ function fillContextSelects() {
     return;
   }
   if (session.kind === "panorama") {
-    const groups = (session.device_groups || []).map((name) => `<option value="dg:${name}">Device-group ${name}</option>`);
+    const groups = (session.device_groups || []).map((name) => `<option value="dg:${esc(name)}">Device-group ${esc(name)}</option>`);
     select.innerHTML = [`<option value="shared">Shared</option>`, ...groups].join("");
     $("inventory-rulebase").disabled = false;
+    $("inventory-rulebase").querySelector('option[value="rulebase"]').hidden = isFileMode();
+    if (isFileMode()) {
+      $("inventory-rulebase").value = "pre-rulebase";
+      if (session.default_scope) select.value = session.default_scope;
+    }
   } else {
     const vsys = session.vsys && session.vsys.length ? session.vsys : ["vsys1"];
-    select.innerHTML = vsys.map((name) => `<option value="vsys:${name}">${name}</option>`).join("");
+    select.innerHTML = vsys.map((name) => `<option value="vsys:${esc(name)}">${esc(name)}</option>`).join("");
+    $("inventory-rulebase").querySelector('option[value="rulebase"]').hidden = false;
     $("inventory-rulebase").value = "rulebase";
     $("inventory-rulebase").disabled = true;
   }
@@ -121,7 +246,7 @@ function renderTable(rows, columns) {
   if (!rows.length) return `<p class="muted">Sin datos.</p>`;
   const head = columns.map((col) => `<th>${col.label}</th>`).join("");
   const body = rows
-    .map((row) => `<tr>${columns.map((col) => `<td>${col.value(row)}</td>`).join("")}</tr>`)
+    .map((row) => `<tr>${columns.map((col) => `<td>${esc(col.value(row))}</td>`).join("")}</tr>`)
     .join("");
   return `<table><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table>`;
 }
@@ -131,13 +256,23 @@ function renderInventory() {
   if (!inventory) return;
   const query = $("inventory-search").value.trim().toLowerCase();
   const sys = inventory.system || {};
-  $("system-box").innerHTML = `
-    <strong>${sys.hostname || "equipo"}</strong>
-    · ${sys.model || inventory.kind}
-    · PAN-OS ${sys["sw-version"] || "?"}
-    · serial ${sys.serial || "?"}
-    · zonas ${(inventory.zones || []).join(", ") || "n/d"}
+  const zones = esc((inventory.zones || []).join(", ") || "n/d");
+  if (inventory.source === "file") {
+    const parts = [
+      inventory.kind === "panorama" ? "Panorama" : "Firewall",
+      sys["sw-version"] ? `PAN-OS ${sys["sw-version"]}` : "",
+      describeContext({ ...inventory.context, device_kind: inventory.kind }),
+    ].filter(Boolean).join(" · ");
+    $("system-box").innerHTML = `<div><strong>${esc(sys.hostname || state.session.filename || "fichero")}</strong> · ${esc(parts)} · zonas ${zones}</div>`;
+  } else {
+    $("system-box").innerHTML = `
+    <strong>${esc(sys.hostname || "equipo")}</strong>
+    · ${esc(sys.model || inventory.kind)}
+    · PAN-OS ${esc(sys["sw-version"] || "?")}
+    · serial ${esc(sys.serial || "?")}
+    · zonas ${zones}
   `;
+  }
 
   const addresses = Object.values(inventory.addresses || {}).filter((item) =>
     matches(`${item.name} ${item.value || ""} ${item.type || ""}`, query)
@@ -149,7 +284,7 @@ function renderInventory() {
   ]);
 
   const extras = [
-    ...Object.values(inventory.address_groups || {}).map((item) => ({ ...item, kind: "address-group", detail: (item.static || []).join(", ") })),
+    ...Object.values(inventory.address_groups || {}).map((item) => ({ ...item, kind: "address-group", detail: (item.static || []).join(", ") || [].concat(item.dynamic || []).join(" ") })),
     ...Object.values(inventory.services || {}).map((item) => ({ ...item, kind: "service", detail: `${item.protocol || ""}/${item.port || ""}` })),
     ...Object.values(inventory.service_groups || {}).map((item) => ({ ...item, kind: "service-group", detail: (item.members || []).join(", ") })),
   ].filter((item) => matches(`${item.name} ${item.kind} ${item.detail}`, query));
@@ -300,12 +435,17 @@ function renderReview() {
   $("review-box").classList.remove("hidden");
   $("cli-preview").textContent = (state.job.commands || []).join("\n");
   $("warning-list").innerHTML = (state.job.warnings || [])
-    .map((item) => `<p class="warning">${item}</p>`)
+    .map((item) => `<p class="warning">${esc(item)}</p>`)
     .join("") || `<p class="ok">Sin avisos.</p>`;
-  $("review-status").textContent = `Estado: ${state.job.status}`;
-  $("apply-btn").disabled = !["preview", "failed"].includes(state.job.status);
-  $("commit-btn").disabled = state.job.status !== "applied";
-  $("push-btn").disabled = !(state.job.status === "committed" && state.session.kind === "panorama");
+  const readOnly = Boolean(state.job.read_only) || isFileMode();
+  $("readonly-note").classList.toggle("hidden", !readOnly);
+  $("actions-note").classList.toggle("hidden", readOnly);
+  $("copy-cli").classList.toggle("hidden", !readOnly);
+  $("copy-cli").textContent = "Copiar CLI";
+  $("review-status").textContent = readOnly ? "Estado: solo CLI, sin aplicar" : `Estado: ${state.job.status}`;
+  $("apply-btn").disabled = readOnly || !["preview", "failed"].includes(state.job.status);
+  $("commit-btn").disabled = readOnly || state.job.status !== "applied";
+  $("push-btn").disabled = readOnly || !(state.job.status === "committed" && state.session.kind === "panorama");
 }
 
 async function loadDevices() {
@@ -320,8 +460,8 @@ async function loadHistory() {
       (job) => `
       <div class="row">
         <div>
-          <strong>#${job.id} ${job.action} ${job.object_kind} ${job.object_name}</strong>
-          <div class="muted">${job.device_name || job.host || ""} · ${job.status} · ${job.created_at}</div>
+          <strong>${job.read_only ? "" : `#${esc(job.id)} `}${esc(job.action)} ${esc(job.object_kind)} ${esc(job.object_name)}</strong>
+          <div class="muted">${esc(job.device_name || job.host || "")} · ${job.read_only ? "solo CLI (fichero)" : esc(job.status)} · ${esc(job.created_at)}</div>
         </div>
       </div>`
     )
@@ -331,6 +471,9 @@ async function loadHistory() {
 async function boot() {
   state.health = await api("/api/health");
   $("mode-pill").textContent = state.health.mock_ssh ? "Modo mock" : "SSH real";
+  if (state.health.max_upload_bytes) {
+    $("upload-limit").textContent = `Máximo ${Math.round(state.health.max_upload_bytes / 1048576)} MB.`;
+  }
   if (state.health.auth_required) {
     try {
       await api("/api/devices");
@@ -351,6 +494,10 @@ async function boot() {
   setSessionLabel();
   fillContextSelects();
   refreshPayloadFields();
+  if (isFileMode()) {
+    selectSource("file");
+    await loadInventory();
+  }
 }
 
 document.querySelectorAll(".nav-btn").forEach((button) => {
@@ -406,6 +553,8 @@ $("connect-btn").addEventListener("click", async () => {
       }),
     });
     state.session.connected = true;
+    resetWorkspace();
+    setUploadStatus("");
     $("ssh-password").value = "";
     $("connect-status").textContent = `Conectado a ${state.session.system.hostname || state.session.host}`;
     setSessionLabel();
@@ -417,12 +566,88 @@ $("connect-btn").addEventListener("click", async () => {
 
 $("disconnect-btn").addEventListener("click", async () => {
   await api("/api/session/disconnect", { method: "POST", body: "{}" });
+  if (isFileMode()) $("upload-form").reset();
   state.session = { connected: false };
-  state.inventory = null;
+  resetWorkspace();
+  setUploadStatus("");
+  $("connect-status").textContent = "";
   setSessionLabel();
+  fillContextSelects();
 });
 
-$("refresh-inventory").addEventListener("click", async () => {
+document.querySelectorAll(".source-tab").forEach((tab) => {
+  tab.addEventListener("click", () => selectSource(tab.dataset.source));
+});
+
+function setUploadStatus(message, kind = "muted") {
+  $("upload-status").className = kind;
+  $("upload-status").textContent = message;
+}
+
+$("dropzone").addEventListener("dragover", (event) => {
+  event.preventDefault();
+  $("dropzone").classList.add("dragging");
+});
+$("dropzone").addEventListener("dragleave", () => $("dropzone").classList.remove("dragging"));
+$("dropzone").addEventListener("drop", (event) => {
+  event.preventDefault();
+  $("dropzone").classList.remove("dragging");
+  if (event.dataTransfer.files.length) {
+    $("config-file").files = event.dataTransfer.files;
+    setUploadStatus("");
+  }
+});
+$("config-file").addEventListener("change", () => setUploadStatus(""));
+
+$("upload-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const file = $("config-file").files[0];
+  if (!file) {
+    setUploadStatus("Selecciona un fichero de configuración.", "error");
+    return;
+  }
+  if (!file.size) {
+    setUploadStatus("El fichero está vacío", "error");
+    return;
+  }
+  const limit = state.health && state.health.max_upload_bytes;
+  if (limit && file.size > limit) {
+    setUploadStatus(`El fichero supera el tamaño máximo de ${Math.round(limit / 1048576)} MB`, "error");
+    return;
+  }
+  if (state.session.connected && !isFileMode() && !confirm("Cargar el fichero cerrará la sesión SSH actual. ¿Continuar?")) {
+    return;
+  }
+  $("upload-btn").disabled = true;
+  setUploadStatus("Cargando fichero...");
+  try {
+    state.session = await api("/api/session/upload", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/octet-stream",
+        "X-Config-Filename": encodeURIComponent(file.name),
+        "X-Config-Kind": $("config-kind").value,
+      },
+      body: file,
+    });
+    state.session.connected = true;
+    resetWorkspace();
+    $("connect-status").textContent = "";
+    setSessionLabel();
+    fillContextSelects();
+    setUploadStatus("Configuración cargada.", "ok");
+    await loadInventory();
+  } catch (error) {
+    setUploadStatus(error.message, "error");
+  } finally {
+    $("upload-btn").disabled = false;
+  }
+});
+
+$("open-inventory").addEventListener("click", () => show("inventory"));
+
+async function loadInventory() {
+  const request = ++state.inventoryRequest;
   const context = currentContext();
   const params = new URLSearchParams({
     location: context.location,
@@ -430,8 +655,37 @@ $("refresh-inventory").addEventListener("click", async () => {
   });
   if (context.vsys) params.set("vsys", context.vsys);
   if (context.device_group) params.set("device_group", context.device_group);
-  state.inventory = await api(`/api/inventory?${params.toString()}`);
-  renderInventory();
+  try {
+    const inventory = await api(`/api/inventory?${params.toString()}`);
+    if (request !== state.inventoryRequest) return;
+    state.inventory = inventory;
+    renderInventory();
+  } catch (error) {
+    if (request === state.inventoryRequest) $("system-box").textContent = error.message;
+  }
+}
+
+$("refresh-inventory").addEventListener("click", loadInventory);
+["inventory-context", "inventory-rulebase"].forEach((id) => {
+  $(id).addEventListener("change", () => {
+    if (isFileMode()) loadInventory();
+  });
+});
+
+$("copy-cli").addEventListener("click", async () => {
+  const text = $("cli-preview").textContent;
+  try {
+    await navigator.clipboard.writeText(text);
+    $("copy-cli").textContent = "Copiado";
+  } catch {
+    // The Clipboard API is unavailable over plain HTTP outside localhost.
+    const range = document.createRange();
+    range.selectNodeContents($("cli-preview"));
+    const selection = window.getSelection();
+    selection.removeAllRanges();
+    selection.addRange(range);
+    $("copy-cli").textContent = document.execCommand("copy") ? "Copiado" : "Seleccionado: pulsa Ctrl+C";
+  }
 });
 
 $("inventory-search").addEventListener("input", renderInventory);
@@ -460,7 +714,7 @@ $("change-form").addEventListener("submit", async (event) => {
 });
 
 async function runJob(step) {
-  if (!state.job) return;
+  if (!state.job || state.job.read_only || isFileMode()) return;
   const labels = {
     apply: "¿Aplicar estos comandos al candidate?",
     commit: "¿Hacer commit de la configuración candidate?",

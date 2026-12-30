@@ -1,0 +1,14 @@
+set deviceconfig system hostname fw-set
+set mgt-config users admin phash SYNTHETIC-HASH-MARKER
+set zone trust network layer3 ethernet1/2
+set address WEB-01 ip-netmask 10.0.0.10/32
+set address WEB-01 description "Servidor web"
+set address-group GRP-WEB static [ WEB-01 WEB-02 ]
+set service SVC-8443 protocol tcp port 8443
+set service SVC-8443 protocol tcp override no-timeout yes
+set rulebase security rules Allow-Web from untrust
+set rulebase security rules Allow-Web to trust
+set rulebase security rules Allow-Web destination GRP-WEB
+set rulebase security rules Allow-Web action allow
+set rulebase nat rules DNAT-Web destination-translation translated-address WEB-01
+set rulebase nat rules DNAT-Web destination-translation translated-port 8443

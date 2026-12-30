@@ -24,7 +24,7 @@
     <div id="app-shell" class="app-shell hidden">
       <aside class="sidebar">
         <div>
-          <p class="eyebrow">SSH / PAN-OS</p>
+          <p class="eyebrow">PAN-OS / Panorama</p>
           <h1>Palo Alto Console</h1>
         </div>
         <nav>
@@ -35,7 +35,7 @@
           <button class="nav-btn" data-view="history">Historial</button>
         </nav>
         <div class="sidebar-status">
-          <p id="session-label" class="muted">Sin conexión SSH</p>
+          <p id="session-label" class="muted">Sin configuración cargada</p>
           <button id="disconnect-btn" class="ghost" type="button">Desconectar</button>
         </div>
       </aside>
@@ -44,12 +44,57 @@
         <header class="topbar">
           <div>
             <h2 id="view-title">Conexiones</h2>
-            <p id="view-subtitle" class="muted">Guarda un firewall o Panorama y abre sesión SSH.</p>
+            <p id="view-subtitle" class="muted">Elige cómo cargar la configuración: por SSH o desde un fichero.</p>
           </div>
           <span id="mode-pill" class="pill">SSH real</span>
         </header>
 
         <section id="view-connections" class="view">
+          <div class="source-tabs" role="tablist" aria-label="Origen de la configuración">
+            <button id="tab-ssh" class="source-tab active" type="button" role="tab" aria-selected="true" aria-controls="source-ssh" data-source="ssh">
+              <strong>Conexión SSH</strong>
+              <span>Lee y aplica cambios en un equipo</span>
+            </button>
+            <button id="tab-file" class="source-tab" type="button" role="tab" aria-selected="false" aria-controls="source-file" data-source="file">
+              <strong>Subir fichero</strong>
+              <span>Analiza una configuración exportada</span>
+            </button>
+          </div>
+
+          <div id="source-file" class="grid two hidden" role="tabpanel" aria-labelledby="tab-file">
+            <form id="upload-form" class="card">
+              <h3>Fichero de configuración</h3>
+              <p class="muted">
+                XML exportado de un firewall o Panorama (running-config.xml) o fichero de texto con comandos
+                <code>set</code>. <span id="upload-limit"></span>
+              </p>
+              <label class="dropzone" id="dropzone">
+                Selecciona o arrastra aquí el fichero
+                <input id="config-file" type="file" accept=".xml,.txt,.set,.conf,.cfg,.cli,text/xml,application/xml,text/plain" />
+              </label>
+              <label>
+                Tipo de configuración
+                <select id="config-kind">
+                  <option value="auto">Detectar automáticamente</option>
+                  <option value="firewall">Firewall PAN-OS</option>
+                  <option value="panorama">Panorama</option>
+                </select>
+              </label>
+              <button id="upload-btn" type="submit">Cargar fichero</button>
+              <p id="upload-status" class="muted" role="status"></p>
+              <p class="muted small">
+                El fichero se procesa en memoria y no se guarda. En este modo puedes consultar el inventario y
+                generar CLI; aplicar, commit y push quedan desactivados.
+              </p>
+            </form>
+            <div id="upload-summary" class="card summary">
+              <h3>Configuración cargada</h3>
+              <div id="upload-summary-body" class="stack muted">Todavía no has cargado ningún fichero.</div>
+              <button id="open-inventory" class="hidden" type="button">Ver inventario</button>
+            </div>
+          </div>
+
+          <div id="source-ssh" class="view" role="tabpanel" aria-labelledby="tab-ssh">
           <div class="grid two">
             <form id="device-form" class="card">
               <h3>Nuevo dispositivo</h3>
@@ -87,6 +132,7 @@
             <h3>Perfiles guardados</h3>
             <div id="device-list" class="stack"></div>
           </div>
+          </div>
         </section>
 
         <section id="view-inventory" class="view hidden">
@@ -109,7 +155,7 @@
             </label>
             <button id="refresh-inventory" type="button">Leer del equipo</button>
           </div>
-          <div id="system-box" class="card muted">Conecta un equipo para leer el inventario.</div>
+          <div id="system-box" class="card muted">Conecta un equipo o sube un fichero para ver el inventario.</div>
           <div class="grid two">
             <div class="card">
               <h3>Objetos de dirección</h3>
@@ -132,6 +178,7 @@
 
         <section id="view-changes" class="view hidden">
           <form id="change-form" class="card">
+            <p id="change-context" class="muted hidden"></p>
             <div class="grid three">
               <label>
                 Acción
@@ -168,10 +215,15 @@
             <div class="card">
               <h3>Comandos generados</h3>
               <pre id="cli-preview"></pre>
+              <button id="copy-cli" class="secondary hidden" type="button">Copiar CLI</button>
               <div id="warning-list" class="stack"></div>
             </div>
             <div class="card actions">
-              <p class="muted">Cada paso pide confirmación. El commit es independiente de aplicar al candidate.</p>
+              <p id="readonly-note" class="warning hidden">
+                Modo fichero (solo lectura): aplicar, commit y push están desactivados. Copia los comandos o
+                conecta por SSH para aplicarlos en un equipo.
+              </p>
+              <p id="actions-note" class="muted">Cada paso pide confirmación. El commit es independiente de aplicar al candidate.</p>
               <button id="apply-btn" type="button">1. Aplicar al candidate</button>
               <button id="commit-btn" type="button">2. Commit</button>
               <button id="push-btn" type="button">3. Push Panorama al device-group</button>

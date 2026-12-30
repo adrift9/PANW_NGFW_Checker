@@ -127,7 +127,35 @@ pre {
 .actions { grid-template-columns: 1fr; }
 .actions button:disabled { opacity: 0.45; cursor: not-allowed; }
 
+.source-tabs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; }
+.source-tab {
+  display: grid;
+  gap: 0.25rem;
+  text-align: left;
+  padding: 0.9rem 1.1rem;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--panel);
+  color: var(--text);
+}
+.source-tab span { color: var(--muted); font-size: 0.9rem; }
+.source-tab.active { border-color: var(--accent); background: var(--panel-2); box-shadow: inset 0 0 0 1px var(--accent); }
+.source-tab.active strong { color: var(--accent-2); }
+#source-file { align-items: start; }
+#source-file p, #change-context, #readonly-note { margin: 0; }
+#upload-status:empty { display: none; }
+.dropzone { border: 1px dashed var(--line); border-radius: 12px; padding: 1rem; gap: 0.6rem; }
+.dropzone.dragging { border-color: var(--accent); background: var(--panel-2); }
+.small { font-size: 0.85rem; }
+.totals { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.6rem; }
+.totals div { background: var(--panel-2); border-radius: 10px; padding: 0.6rem 0.8rem; display: grid; }
+.totals strong { color: var(--text); font-size: 1.3rem; }
+.summary strong { color: var(--text); overflow-wrap: anywhere; }
+.card button:disabled { opacity: 0.45; cursor: not-allowed; }
+.card button.secondary { background: var(--panel-2); border-color: var(--line); color: var(--text); justify-self: start; }
+#session-label { overflow-wrap: anywhere; }
+
 @media (max-width: 980px) {
-  .app-shell, .grid.two, .grid.three, .toolbar { grid-template-columns: 1fr; }
+  .app-shell, .grid.two, .grid.three, .toolbar, .source-tabs { grid-template-columns: 1fr; }
   .sidebar { border-right: 0; border-bottom: 1px solid var(--line); }
 }
