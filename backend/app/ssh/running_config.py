@@ -196,6 +196,15 @@ def brace_config_to_set(text: str) -> str:
             if head in {"{", "}", ";", "[", "]"}:
                 raise BraceConfigError("el formato de llaves está incompleto o no es válido")
             index += 1
+            # PAN-OS may emit unquoted names with spaces: `Allow Web {`.
+            extra_name: list[str] = []
+            look = index
+            while look < len(tokens) and tokens[look] not in {"{", "}", ";", "[", "]"}:
+                extra_name.append(tokens[look])
+                look += 1
+            if extra_name and look < len(tokens) and tokens[look] == "{":
+                head = " ".join([head, *extra_name])
+                index = look
             nxt = tokens[index] if index < len(tokens) else ""
             if nxt == "{":
                 index += 1

@@ -323,6 +323,104 @@ def test_brace_preamble_without_user_at_host_does_not_break_conversion():
         assert "WEB-01" in imported.fetch_inventory()["addresses"]
 
 
+UNQUOTED_SPACED_NAME_BRACE = """
+config {
+  mgt-config {
+    users {
+      admin {
+        phash SYNTHETIC-HASH-MARKER;
+      }
+    }
+  }
+  devices {
+    localhost.localdomain {
+      deviceconfig {
+        system {
+          hostname pa-brace;
+        }
+      }
+      network {
+        interface {
+          ethernet {
+            ethernet1/1 {
+              layer3 {
+                ip 203.0.113.1/24;
+              }
+            }
+          }
+        }
+        ike {
+          gateway {
+            GW-HQ {
+              authentication {
+                pre-shared-key {
+                  key SYNTHETIC-PSK-MARKER;
+                }
+              }
+            }
+          }
+        }
+      }
+      vsys {
+        vsys1 {
+          address {
+            WEB-01 {
+              ip-netmask 10.10.10.10/32;
+            }
+          }
+          rulebase {
+            security {
+              rules {
+                Allow Web {
+                  from trust;
+                  to untrust;
+                  source any;
+                  destination WEB-01;
+                  application any;
+                  service application-default;
+                  action allow;
+                }
+              }
+            }
+            nat {
+              rules {
+                Outbound NAT {
+                  from trust;
+                  to untrust;
+                  source any;
+                  destination any;
+                  service any;
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+""".strip()
+
+
+def test_unquoted_spaced_brace_names_import():
+    raw = f"admin@pa-lab> show config running\n{UNQUOTED_SPACED_NAME_BRACE}\nadmin@pa-lab>"
+    payload = extract_running_payload(raw)
+    converted = brace_config_to_set(payload)
+    assert 'rules "Allow Web"' in converted
+    assert 'rules "Outbound NAT"' in converted
+    imported = import_running_config(raw, kind_hint="firewall", system={"hostname": "pa-brace"})
+    inventory = imported.fetch_inventory()
+    assert "WEB-01" in inventory["addresses"]
+    assert "Allow Web" in inventory["security_rules"]
+    assert "Outbound NAT" in inventory["nat_rules"]
+    blob = repr(inventory)
+    assert PSK not in blob
+    assert HASH not in blob
+    exported = imported.export_set(scope="full")
+    assert PSK not in exported["text"]
+    assert HASH not in exported["text"]
+
+
 def test_hash_inside_brace_value_is_not_a_comment():
     raw = FIREWALL_BRACE.replace(
         "phash SYNTHETIC-HASH-MARKER;",
