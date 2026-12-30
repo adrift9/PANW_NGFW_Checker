@@ -132,7 +132,9 @@ class FileConfigSession:
         device_group: str | None = None,
         rulebase: str = "rulebase",
         template: str | None = None,
+        reload: bool = False,
     ) -> dict[str, Any]:
+        del reload
         context = self.resolve_context(vsys, location, device_group, rulebase)
         selected_template = self._resolve_template(template)
         if self.kind == "panorama":

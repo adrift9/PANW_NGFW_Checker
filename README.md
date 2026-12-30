@@ -62,7 +62,7 @@ Con `MOCK_SSH=true` la aplicación **no abre SSH** hacia el host del perfil. El 
 1. Deja `MOCK_SSH=false`.
 2. Crea un perfil con la IP de management, usuario y tipo (firewall o Panorama).
 3. Conecta con el password SSH. No se guarda. Si la conexión es real, el estado muestra el hostname, modelo, serial y versión PAN-OS que devolvió el equipo. Si `show system info` no trae hostname o el equipo rechaza un comando, la conexión falla.
-4. Al conectar, la aplicación lee la última **running-config** (`show config running`) y la importa con el mismo analizador que un fichero subido. Por SSH se acepta la salida en `set`, XML o el formato de llaves por defecto de PAN-OS. El inventario y el export SET salen de esa configuración, no del candidate. **Leer del equipo** vuelve a pedir la running-config más reciente. En Panorama elige el device-group o `shared` y el template cuya red quieres revisar. Si la lectura o el parseo fallan, el error dice qué formato se recibió o si la lectura quedó incompleta, sin mostrar la configuración, y aparece en Conexiones y en Inventario.
+4. Al conectar, la aplicación lee la última **running-config** (`show config running`) y la importa con el mismo analizador que un fichero subido. Por SSH se acepta la salida en `set`, XML o el formato de llaves por defecto de PAN-OS. El inventario y el export SET salen de esa configuración, no del candidate. Las lecturas y guardados del inventario reutilizan esa copia. **Leer del equipo** vuelve a pedir la running-config más reciente. En Panorama elige el device-group o `shared` y el template cuya red quieres revisar. Si la lectura o el parseo fallan, el error dice qué formato se recibió o si la lectura quedó incompleta, sin mostrar la configuración, y aparece en Conexiones y en Inventario.
 5. En **Cambios**, genera el CLI.
 6. En **Revisión**: aplicar candidate, commit y, si es Panorama, push al device-group.
 
@@ -139,15 +139,16 @@ En las tablas de **Inventario** puedes:
 - Renombrar zonas, objetos de dirección, grupos de direcciones, servicios y grupos de servicios.
 - Cambiar el identificador de una interfaz (por ejemplo `ethernet1/1` a `ethernet1/2`).
 - Editar la IP o el valor de un objeto de dirección, los miembros de un grupo y las interfaces de una zona.
-- Guardar cada cambio con **Guardar**. Los elementos tocados se marcan como **Modificado**.
+- Guardar cada cambio con **Guardar** o con **Enter** en el campo. El objeto editado se marca **Modificado** y las filas dependientes **Actualizado por …**.
+- **Deshacer último** revierte el último cambio del borrador en el contexto actual.
 
-Al renombrar, el borrador actualiza las referencias: zonas en reglas y NAT; interfaces en zonas, virtual routers, rutas, NAT, IKE, IPSec, SD-WAN y subinterfaces; direcciones y grupos en miembros, reglas y NAT; servicios y grupos de servicios en miembros, reglas y NAT. Si el nombre nuevo ya existe, el cambio se rechaza con un mensaje en español.
+Al renombrar, el borrador actualiza las referencias: zonas en reglas y NAT; interfaces en zonas, virtual routers, rutas, BGP (`local-address interface`), NAT, IKE, IPSec, SD-WAN y subinterfaces; direcciones y grupos en miembros, reglas y NAT; servicios y grupos de servicios en miembros, reglas y NAT. En Panorama, el rename de zona se guarda en el template y se aplica a los inventarios que lo usan (incluido el export completo). Un rename de dirección o servicio en `shared` actualiza las referencias por nombre de los device-groups en el export completo. Si el nombre nuevo ya existe, el cambio se rechaza. Una interfaz no puede quedar en dos zonas. El campo de miembros no pisa el filtro de un grupo dinámico. Si un miembro no existe, o si el valor de una dirección coincide con una IP literal en rutas, IKE o NAT, aparece un aviso; esos literales no se reescriben.
 
-Cada tabla tiene casillas para incluir o dejar fuera del SET: direcciones, grupos y servicios, reglas de seguridad, NAT, zonas, interfaces, virtual routers, rutas, BGP, OSPF, túneles IPSec, gateways IKE, interfaces de túnel, perfiles y SD-WAN. **Seleccionar sección** y **Quitar sección** marcan o desmarcan toda la tabla. Por defecto todo lo reconocido está seleccionado, así que el export no cambia hasta que desmarcas algo.
+Cada tabla tiene casillas para incluir o dejar fuera del SET: direcciones, grupos y servicios, reglas de seguridad, NAT, zonas, interfaces, virtual routers, rutas, BGP, OSPF, túneles IPSec, gateways IKE, interfaces de túnel, perfiles y SD-WAN. **Seleccionar sección** y **Quitar sección** marcan o desmarcan toda la tabla. Por defecto todo lo reconocido está seleccionado, así que el export no cambia hasta que desmarcas algo. Buscar o marcar casillas no tira los campos que estás editando y aún no has guardado.
 
-**Exportar SET** usa el inventario ya editado y solo los elementos seleccionados. Si una regla o un grupo seleccionado referencia un objeto desmarcado, el export no inventa ese objeto: deja la referencia y muestra un aviso en la respuesta y en la interfaz.
+**Exportar SET** usa el inventario ya editado y solo los elementos seleccionados. Si una regla, grupo, zona, VR, ruta, BGP, OSPF, IKE, IPSec o NAT seleccionado referencia un objeto o interfaz desmarcado, el export no inventa ese objeto: deja la referencia y muestra un aviso. Tras un guardado o un cambio de selección el panel SET se marca desactualizado hasta que vuelves a exportar.
 
-**Leer del equipo** o volver a cargar el inventario no borra el borrador en silencio. Si hay cambios, se pide confirmación para descartarlo; si cancelas, se conserva y se indica en el aviso del inventario. **Descartar borrador** vuelve al inventario original.
+**Leer del equipo** vuelve a pedir la running-config. El resto de lecturas y guardados del inventario usan la copia ya importada. Si hay borrador, se pide confirmación para descartarlo; **Cancelar** no recarga. Desconectar, cambiar de contexto o aplicar/commit también avisan si hay borrador. **Descartar borrador** vuelve al inventario original.
 
 Los secretos siguen fuera del inventario y del export.
 

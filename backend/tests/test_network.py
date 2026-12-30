@@ -40,6 +40,7 @@ def _assert_firewall_network(inv: dict) -> None:
     assert route["nexthop"] == "203.0.113.254"
     assert inv["bgp_peers"]["default/PEER-HQ"]["peer_address"] == "198.51.100.1"
     assert inv["bgp_peers"]["default/PEER-HQ"]["remote_as"] == "65001"
+    assert inv["bgp_peers"]["default/PEER-HQ"]["local_interface"] == "ethernet1/1"
     assert "ethernet1/2" in inv["ospf_areas"]["default/0.0.0.0"]["interfaces"]
     gateway = inv["ike_gateways"]["GW-HQ"]
     assert gateway["peer_address"] == "198.51.100.1"

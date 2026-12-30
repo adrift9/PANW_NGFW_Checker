@@ -76,6 +76,7 @@ set network virtual-router default protocol bgp router-id 10.255.0.1
 set network virtual-router default protocol bgp local-as 65000
 set network virtual-router default protocol bgp peer-group IBGP peer PEER-HQ peer-address ip 198.51.100.1
 set network virtual-router default protocol bgp peer-group IBGP peer PEER-HQ peer-as 65001
+set network virtual-router default protocol bgp peer-group IBGP peer PEER-HQ local-address interface ethernet1/1
 set network virtual-router default protocol ospf enable yes
 set network virtual-router default protocol ospf router-id 10.255.0.1
 set network virtual-router default protocol ospf area 0.0.0.0 interface ethernet1/2
@@ -134,6 +135,13 @@ set device-group Branch pre-rulebase security rules Allow-App from trust
 set device-group Branch pre-rulebase security rules Allow-App to dmz
 set device-group Branch pre-rulebase security rules Allow-App source any
 set device-group Branch pre-rulebase security rules Allow-App destination APP-01
+set device-group Branch pre-rulebase security rules Allow-NTP from trust
+set device-group Branch pre-rulebase security rules Allow-NTP to untrust
+set device-group Branch pre-rulebase security rules Allow-NTP source any
+set device-group Branch pre-rulebase security rules Allow-NTP destination NTP-01
+set device-group Branch pre-rulebase security rules Allow-NTP application ntp
+set device-group Branch pre-rulebase security rules Allow-NTP service SVC-NTP
+set device-group Branch pre-rulebase security rules Allow-NTP action allow
 set device-group Branch pre-rulebase security rules Allow-App application ssl
 set device-group Branch pre-rulebase security rules Allow-App service application-default
 set device-group Branch pre-rulebase security rules Allow-App action allow

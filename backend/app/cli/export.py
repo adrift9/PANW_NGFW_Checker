@@ -737,6 +737,23 @@ def _virtual_router_commands(prefix: str, inventory: dict[str, Any]) -> list[str
                         "peer-group", group, "peer", peer_name, "peer-as", quote(str(peer["remote_as"])),
                     )
                 )
+            if peer.get("local_interface"):
+                parts = [
+                    prefix, "network", "virtual-router", quoted, "protocol", "bgp",
+                    "peer-group", group, "peer", peer_name, "local-address", "interface",
+                    quote(str(peer["local_interface"])),
+                ]
+                if peer.get("local_ip"):
+                    parts.extend(["ip", quote(str(peer["local_ip"]))])
+                commands.append(join_cmd(*parts))
+            elif peer.get("local_ip"):
+                commands.append(
+                    join_cmd(
+                        prefix, "network", "virtual-router", quoted, "protocol", "bgp",
+                        "peer-group", group, "peer", peer_name, "local-address", "ip",
+                        quote(str(peer["local_ip"])),
+                    )
+                )
         ospf = item.get("ospf") or {}
         if ospf:
             if ospf.get("enable"):

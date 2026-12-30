@@ -165,6 +165,7 @@
               <input id="inventory-search" placeholder="Nombre, IP, zona..." />
             </label>
             <button id="refresh-inventory" type="button">Leer del equipo</button>
+            <button id="undo-draft" class="secondary" type="button" disabled>Deshacer último</button>
             <button id="discard-draft" class="secondary" type="button">Descartar borrador</button>
           </div>
           <div class="card export-bar">
@@ -182,6 +183,9 @@
           <div id="system-box" class="card muted">Conecta un equipo o sube un fichero para ver el inventario.</div>
           <div id="export-panel" class="card hidden">
             <h3>Comandos SET para migración</h3>
+            <p id="export-stale" class="warning hidden" role="status">
+              El panel SET está desactualizado porque cambió el borrador o la selección. Vuelve a pulsar Exportar SET antes de copiar.
+            </p>
             <p class="muted small">Pégalos en modo configuración tras <code>set cli config-output-format set</code>. Revisa el candidate y haz commit. Las líneas <code># PENDIENTE:</code> hay que completarlas a mano.</p>
             <pre id="export-preview"></pre>
             <div class="export-actions">

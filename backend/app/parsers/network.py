@@ -440,6 +440,8 @@ def _ingest_bgp(router_name: str, router: dict[str, Any], tokens: list[str], inv
                 "peer_group": tokens[1],
                 "peer_address": "",
                 "remote_as": "",
+                "local_interface": "",
+                "local_ip": "",
             },
         )
         rest = tokens[4:]
@@ -449,8 +451,15 @@ def _ingest_bgp(router_name: str, router: dict[str, Any], tokens: list[str], inv
             peer["peer_address"] = rest[-1]
         elif rest[:1] == ["peer-as"] and len(rest) > 1:
             peer["remote_as"] = rest[1]
-        elif rest[:1] == ["local-address"] and "ip" in rest:
-            pass
+        elif rest[:1] == ["local-address"] and len(rest) > 1:
+            if rest[1] == "interface" and len(rest) > 2:
+                peer["local_interface"] = rest[2]
+                if "ip" in rest[3:]:
+                    idx = rest.index("ip")
+                    if idx + 1 < len(rest):
+                        peer["local_ip"] = rest[idx + 1]
+            elif rest[1] == "ip" and len(rest) > 2:
+                peer["local_ip"] = rest[2]
 
 
 def _ingest_ospf(router_name: str, router: dict[str, Any], tokens: list[str], inventory: dict[str, Any]) -> None:

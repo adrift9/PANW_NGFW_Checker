@@ -5,6 +5,9 @@ const state = {
   inventory: null,
   job: null,
   exportData: null,
+  exportStale: false,
+  pendingEdits: {},
+  lastContext: { context: "", rulebase: "", template: "" },
   view: "connections",
   inventoryRequest: 0,
 };
@@ -208,6 +211,9 @@ function resetWorkspace() {
   $("export-warnings").innerHTML = "";
   $("draft-banner").classList.add("hidden");
   $("draft-banner").textContent = "";
+  $("undo-draft").disabled = true;
+  state.pendingEdits = {};
+  state.exportStale = false;
   [
     "table-addresses", "table-services", "table-security", "table-nat",
     "table-zones", "table-interfaces", "table-virtual-routers", "table-static-routes",
@@ -262,6 +268,7 @@ function fillContextSelects() {
     templateSelect.innerHTML = templates.map((name) => `<option value="${esc(name)}">${esc(name)}</option>`).join("")
       || `<option value="">Sin templates</option>`;
     if (session.default_template) templateSelect.value = session.default_template;
+    snapshotContext();
   } else {
     const vsys = session.vsys && session.vsys.length ? session.vsys : ["vsys1"];
     select.innerHTML = vsys.map((name) => `<option value="vsys:${esc(name)}">${esc(name)}</option>`).join("");
@@ -270,6 +277,7 @@ function fillContextSelects() {
     $("inventory-rulebase").disabled = true;
     templateWrap.classList.add("hidden");
     templateSelect.innerHTML = "";
+    snapshotContext();
   }
 }
 
@@ -304,7 +312,13 @@ function matches(text, query) {
 }
 
 function draftState() {
-  return (state.inventory && state.inventory.draft) || { selected: {}, modified: [], notice: "", dirty: false };
+  return (state.inventory && state.inventory.draft) || {
+    selected: {}, modified: [], updated_by: {}, notice: "", dirty: false, warnings: [], can_undo: false,
+  };
+}
+
+function draftDirty() {
+  return Boolean(state.inventory && state.inventory.draft && state.inventory.draft.dirty);
 }
 
 function itemSelected(id) {
@@ -316,16 +330,86 @@ function itemModified(id) {
   return (draftState().modified || []).includes(id);
 }
 
+function itemUpdatedBy(id) {
+  return (draftState().updated_by || {})[id] || "";
+}
+
 function selectCell(id) {
   return `<input type="checkbox" data-select-id="${esc(id)}" ${itemSelected(id) ? "checked" : ""} aria-label="Incluir en el export SET" />`;
 }
 
 function modifiedMark(id) {
-  return itemModified(id) ? `<span class="modified-pill">Modificado</span>` : "";
+  if (itemModified(id)) return `<span class="modified-pill">Modificado</span>`;
+  const by = itemUpdatedBy(id);
+  return by ? `<span class="modified-pill updated-pill">Actualizado por ${esc(by)}</span>` : "";
 }
 
 function rowClass(id) {
-  return `${itemSelected(id) ? "" : "excluded"} ${itemModified(id) ? "modified" : ""}`.trim();
+  return `${itemSelected(id) ? "" : "excluded"} ${itemModified(id) || itemUpdatedBy(id) ? "modified" : ""}`.trim();
+}
+
+function pendingKey(input) {
+  if (input.dataset.editName) return `name:${input.dataset.editName}:${input.dataset.original}`;
+  if (input.dataset.editValue) return `value:address:${input.dataset.editValue}`;
+  if (input.dataset.editMembers) return `members:${input.dataset.editMembers}:${input.dataset.original}`;
+  if (input.dataset.editInterfaces) return `interfaces:zone:${input.dataset.editInterfaces}`;
+  return "";
+}
+
+function rememberPendingFromDom() {
+  document.querySelectorAll("#view-inventory .edit-input").forEach((input) => {
+    const key = pendingKey(input);
+    if (!key) return;
+    if (input.value !== input.defaultValue) state.pendingEdits[key] = input.value;
+    else delete state.pendingEdits[key];
+  });
+}
+
+function restorePending() {
+  document.querySelectorAll("#view-inventory .edit-input").forEach((input) => {
+    const key = pendingKey(input);
+    if (key && Object.prototype.hasOwnProperty.call(state.pendingEdits, key)) {
+      input.value = state.pendingEdits[key];
+    }
+  });
+}
+
+function clearPendingFor(kind, name) {
+  Object.keys(state.pendingEdits).forEach((key) => {
+    if (key.endsWith(`:${kind}:${name}`) || key.endsWith(`:${name}`) && key.includes(`:${kind}:`)) {
+      delete state.pendingEdits[key];
+    }
+  });
+  delete state.pendingEdits[`name:${kind}:${name}`];
+  delete state.pendingEdits[`value:address:${name}`];
+  delete state.pendingEdits[`members:${kind}:${name}`];
+  delete state.pendingEdits[`interfaces:zone:${name}`];
+}
+
+function confirmDiscardDraft(action) {
+  return confirm(
+    `Hay un borrador local con ediciones o cambios de selección. ${action} lo descarta sin escribir en el equipo. ¿Continuar?`
+  );
+}
+
+function snapshotContext() {
+  state.lastContext = {
+    context: $("inventory-context").value,
+    rulebase: $("inventory-rulebase").value,
+    template: $("inventory-template").value,
+  };
+}
+
+function restoreContextSnapshot() {
+  $("inventory-context").value = state.lastContext.context;
+  $("inventory-rulebase").value = state.lastContext.rulebase;
+  $("inventory-template").value = state.lastContext.template;
+}
+
+function invalidateExport() {
+  if (!state.exportData) return;
+  state.exportStale = true;
+  renderExport();
 }
 
 function renderDraftBanner() {
@@ -334,6 +418,7 @@ function renderDraftBanner() {
   if (!state.inventory) {
     banner.classList.add("hidden");
     banner.textContent = "";
+    $("undo-draft").disabled = true;
     return;
   }
   const parts = [
@@ -342,9 +427,12 @@ function renderDraftBanner() {
   ];
   if (draft.notice) parts.unshift(draft.notice);
   if ((draft.modified || []).length) parts.push(`Elementos modificados: ${draft.modified.length}.`);
+  const updated = Object.keys(draft.updated_by || {}).length;
+  if (updated) parts.push(`Dependencias marcadas: ${updated}.`);
   if ((draft.deselected || []).length) parts.push(`Elementos fuera del export: ${draft.deselected.length}.`);
   banner.textContent = parts.join(" ");
   banner.classList.remove("hidden");
+  $("undo-draft").disabled = !draft.can_undo;
 }
 
 function renderTable(rows, columns) {
@@ -367,9 +455,10 @@ function saveButton(kind, name) {
   return `<button class="secondary save-edit" type="button" data-save-kind="${esc(kind)}" data-save-name="${esc(name)}">Guardar</button>`;
 }
 
-function renderInventory() {
+function renderInventory(options = {}) {
   const inventory = state.inventory;
   if (!inventory) return;
+  if (options.preservePending !== false) rememberPendingFromDom();
   const query = $("inventory-search").value.trim().toLowerCase();
   const sys = inventory.system || {};
   const zones = esc((inventory.zones || []).join(", ") || "n/d");
@@ -506,13 +595,14 @@ function renderInventory() {
   ]);
 
   const bgp = Object.values(inventory.bgp_peers || {}).filter((item) =>
-    matches(`${item.name} ${item.peer_address || ""} ${item.remote_as || ""} ${item.virtual_router || ""}`, query)
+    matches(`${item.name} ${item.peer_address || ""} ${item.remote_as || ""} ${item.virtual_router || ""} ${item.local_interface || ""}`, query)
   ).map((item) => ({ ...item, _id: `bgp:${item.virtual_router || ""}:${item.name}` }));
   $("table-bgp").innerHTML = renderTable(bgp, [
     { label: "Exportar", html: (row) => `<input type="checkbox" data-select-id="${esc(row._id)}" ${itemSelected(row._id) ? "checked" : ""} aria-label="Incluir en el export SET" />` },
-    { label: "Peer", value: (row) => row.name },
+    { label: "Peer", html: (row) => `${esc(row.name)}${modifiedMark(row._id)}` },
     { label: "VR", value: (row) => row.virtual_router || "" },
     { label: "Dirección", value: (row) => row.peer_address || "" },
+    { label: "Interfaz local", value: (row) => row.local_interface || "" },
     { label: "AS remoto", value: (row) => row.remote_as || "" },
     { label: "Grupo", value: (row) => row.peer_group || "" },
   ]);
@@ -600,6 +690,7 @@ function renderInventory() {
     { label: "Subida", value: (row) => row.upload || "" },
     { label: "Bajada", value: (row) => row.download || "" },
   ]);
+  restorePending();
 }
 
 function payloadFields(kind, action) {
@@ -828,6 +919,7 @@ $("device-list").addEventListener("click", async (event) => {
 });
 
 $("connect-btn").addEventListener("click", async () => {
+  if (state.session.connected && draftDirty() && !confirmDiscardDraft("Conectar a otro equipo")) return;
   $("connect-status").textContent = "Conectando...";
   try {
     state.session = await api("/api/session/connect", {
@@ -860,6 +952,7 @@ $("connect-btn").addEventListener("click", async () => {
 });
 
 $("disconnect-btn").addEventListener("click", async () => {
+  if (draftDirty() && !confirmDiscardDraft("Desconectar")) return;
   await api("/api/session/disconnect", { method: "POST", body: "{}" });
   if (isFileMode()) $("upload-form").reset();
   state.session = { connected: false };
@@ -913,6 +1006,7 @@ $("upload-form").addEventListener("submit", async (event) => {
     setUploadStatus(`El fichero supera el tamaño máximo de ${Math.round(limit / 1048576)} MB`, "error");
     return;
   }
+  if (state.session.connected && draftDirty() && !confirmDiscardDraft("Cargar otro origen")) return;
   if (state.session.connected && !isFileMode() && !confirm("Cargar el fichero cerrará la sesión SSH actual. ¿Continuar?")) {
     return;
   }
@@ -965,14 +1059,11 @@ async function loadInventory(options = {}) {
   if (context.vsys) params.set("vsys", context.vsys);
   if (context.device_group) params.set("device_group", context.device_group);
   if (context.template) params.set("template", context.template);
-  const dirty = Boolean(state.inventory && state.inventory.draft && state.inventory.draft.dirty);
+  const dirty = draftDirty();
   if (options.reload && dirty && !options.discard) {
     const discard = confirm("Hay un borrador local con ediciones o cambios de selección. ¿Descartarlo y volver a cargar el inventario?");
-    if (discard) {
-      params.set("discard_draft", "true");
-    } else {
-      params.set("reload", "true");
-    }
+    if (!discard) return;
+    params.set("discard_draft", "true");
   } else if (options.discard) {
     params.set("discard_draft", "true");
   } else if (options.reload) {
@@ -985,7 +1076,12 @@ async function loadInventory(options = {}) {
     $("inventory-error").classList.add("hidden");
     $("inventory-error").textContent = "";
     $("system-box").classList.remove("error");
-    renderInventory();
+    snapshotContext();
+    if (options.reload || options.discard) {
+      state.pendingEdits = {};
+      invalidateExport();
+    }
+    renderInventory({ preservePending: false });
   } catch (error) {
     if (request !== state.inventoryRequest) return;
     state.inventory = null;
@@ -1014,8 +1110,10 @@ async function saveInventoryEdit(kind, name, row) {
   }
   try {
     state.inventory = await api("/api/inventory/edit", { method: "POST", body: JSON.stringify(payload) });
+    clearPendingFor(kind, name);
     $("inventory-error").classList.add("hidden");
-    renderInventory();
+    invalidateExport();
+    renderInventory({ preservePending: false });
   } catch (error) {
     $("inventory-error").textContent = error.message;
     $("inventory-error").classList.remove("hidden");
@@ -1023,11 +1121,13 @@ async function saveInventoryEdit(kind, name, row) {
 }
 
 async function updateSelection(body) {
+  rememberPendingFromDom();
   try {
     state.inventory = await api("/api/inventory/selection", {
       method: "POST",
       body: JSON.stringify({ ...contextPayload(), ...body }),
     });
+    invalidateExport();
     renderInventory();
   } catch (error) {
     $("inventory-error").textContent = error.message;
@@ -1052,9 +1152,12 @@ function renderExport() {
   const data = state.exportData;
   if (!data) {
     $("export-panel").classList.add("hidden");
+    $("export-stale").classList.add("hidden");
     return;
   }
   $("export-panel").classList.remove("hidden");
+  $("export-panel").classList.toggle("stale", Boolean(state.exportStale));
+  $("export-stale").classList.toggle("hidden", !state.exportStale);
   $("export-preview").textContent = data.text || (data.commands || []).join("\n");
   $("copy-export").textContent = "Copiar";
   $("export-warnings").innerHTML = (data.warnings || [])
@@ -1071,6 +1174,7 @@ async function exportSet() {
   $("export-set-btn").disabled = true;
   try {
     state.exportData = await api(`/api/export/set?${exportQuery().toString()}`);
+    state.exportStale = false;
     renderExport();
   } catch (error) {
     state.exportData = null;
@@ -1083,14 +1187,42 @@ async function exportSet() {
 }
 
 $("refresh-inventory").addEventListener("click", () => loadInventory({ reload: true }));
+$("undo-draft").addEventListener("click", async () => {
+  if (!state.session.connected) return;
+  try {
+    state.inventory = await api("/api/inventory/draft/undo", {
+      method: "POST",
+      body: JSON.stringify(contextPayload()),
+    });
+    state.pendingEdits = {};
+    $("inventory-error").classList.add("hidden");
+    invalidateExport();
+    renderInventory({ preservePending: false });
+  } catch (error) {
+    $("inventory-error").textContent = error.message;
+    $("inventory-error").classList.remove("hidden");
+  }
+});
 $("discard-draft").addEventListener("click", async () => {
   if (!state.session.connected) return;
-  if (state.inventory && state.inventory.draft && state.inventory.draft.dirty) {
+  if (draftDirty()) {
     if (!confirm("¿Descartar el borrador local y volver al inventario original?")) return;
   }
+  state.pendingEdits = {};
   await loadInventory({ discard: true, reload: true });
 });
 $("export-set-btn").addEventListener("click", exportSet);
+
+$("view-inventory").addEventListener("keydown", async (event) => {
+  if (event.key !== "Enter") return;
+  const input = event.target.closest(".edit-input");
+  if (!input) return;
+  event.preventDefault();
+  const row = input.closest("tr");
+  const saveBtn = row && row.querySelector("[data-save-kind]");
+  if (!saveBtn) return;
+  await saveInventoryEdit(saveBtn.dataset.saveKind, saveBtn.dataset.saveName, row);
+});
 
 $("view-inventory").addEventListener("click", async (event) => {
   const sectionBtn = event.target.closest("[data-section]");
@@ -1114,6 +1246,7 @@ $("view-inventory").addEventListener("change", async (event) => {
 });
 
 $("copy-export").addEventListener("click", async () => {
+  if (state.exportStale) return;
   const text = $("export-preview").textContent;
   try {
     await navigator.clipboard.writeText(text);
@@ -1129,6 +1262,7 @@ $("copy-export").addEventListener("click", async () => {
 });
 
 $("download-export").addEventListener("click", () => {
+  if (state.exportStale) return;
   const text = $("export-preview").textContent;
   const name = (state.exportData && state.exportData.filename) || "export-set.txt";
   const blob = new Blob([text], { type: "text/plain;charset=utf-8" });
@@ -1141,7 +1275,14 @@ $("download-export").addEventListener("click", () => {
 });
 ["inventory-context", "inventory-rulebase", "inventory-template"].forEach((id) => {
   $(id).addEventListener("change", () => {
-    if (state.session.connected) loadInventory();
+    if (!state.session.connected) return;
+    if (draftDirty() && !confirm("Hay un borrador local. El borrador se conserva por contexto y no se escribe en el equipo. ¿Cambiar de contexto?")) {
+      restoreContextSnapshot();
+      return;
+    }
+    state.pendingEdits = {};
+    invalidateExport();
+    loadInventory();
   });
 });
 
@@ -1193,6 +1334,7 @@ async function runJob(step) {
     commit: "¿Hacer commit de la configuración candidate?",
     push: "¿Empujar la política shared al device-group?",
   };
+  if (draftDirty() && !confirmDiscardDraft(step === "apply" ? "Aplicar" : "El commit")) return;
   if (!confirm(labels[step])) return;
   const body = { confirm: true };
   if (step === "push") body.device_group = currentContext().device_group;

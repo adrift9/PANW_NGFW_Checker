@@ -731,7 +731,10 @@ def test_inventory_refresh_failure_returns_error(client, monkeypatch):
         raise RuntimeError("No se pudo leer la running-config del equipo.")
 
     monkeypatch.setattr(MockPanosSession, "read_running_config", boom)
-    failed = client.get("/api/inventory")
+    cached = client.get("/api/inventory")
+    assert cached.status_code == 200
+    assert "WEB-01" in cached.json()["addresses"]
+    failed = client.get("/api/inventory?reload=true")
     assert failed.status_code == 400
     assert "running-config" in failed.json()["detail"]
 
@@ -798,9 +801,14 @@ def test_live_session_reads_show_config_running_xml():
     session.refresh_running_config()
     inventory = session.fetch_inventory()
     assert "show config running" in fake.commands
+    assert fake.commands.count("show config running") == 1
     assert "WEB-01" in inventory["addresses"]
     assert inventory["config_source"] == "running-config"
     assert PSK not in repr(inventory)
+    session.fetch_inventory()
+    assert fake.commands.count("show config running") == 1
+    session.fetch_inventory(reload=True)
+    assert fake.commands.count("show config running") == 2
 
 
 def test_live_session_imports_brace_running_config_even_if_xml_format_is_ignored():
