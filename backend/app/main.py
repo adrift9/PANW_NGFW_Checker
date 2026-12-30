@@ -14,7 +14,17 @@ from app.cli.generator import generate_commands
 from app.cli.validator import validate_change
 from app.config import settings
 from app.file_session import READ_ONLY_MESSAGE, FileConfigSession
-from app.models import ChangeRequest, ConfirmRequest, ConnectRequest, DeviceCreate, LoginRequest
+from app.inventory_draft import DraftError, network_scope_key, object_scope_key, prepare_export_inventory
+from app.models import (
+    ChangeRequest,
+    ConfirmRequest,
+    ConnectRequest,
+    DeviceCreate,
+    InventoryDraftDiscardRequest,
+    InventoryEditRequest,
+    InventorySelectionRequest,
+    LoginRequest,
+)
 from app.parsers.config_file import ConfigFileError, parse_config_file
 from app.ssh.factory import create_session
 from app.state import runtime
@@ -208,8 +218,23 @@ def export_set(
     exporter = getattr(session, "export_set", None)
     if exporter is None:
         raise HTTPException(status_code=400, detail="Esta sesión no puede exportar la configuración")
+    kind = runtime.device_meta.get("kind") or getattr(session, "kind", "firewall")
+
+    def prepare(inventory, **kwargs):
+        return prepare_export_inventory(runtime.draft, inventory, **kwargs)
+
     try:
-        return exporter(
+        payload = exporter(
+            scope=scope,
+            vsys=vsys,
+            location=location,
+            device_group=device_group,
+            rulebase=rulebase,
+            template=template,
+            prepare=prepare,
+        )
+    except TypeError:
+        payload = exporter(
             scope=scope,
             vsys=vsys,
             location=location,
@@ -221,6 +246,13 @@ def export_set(
         raise
     except Exception as exc:  # noqa: BLE001
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if runtime.draft.is_dirty():
+        payload.setdefault("warnings", []).insert(
+            0,
+            "El export usa el borrador local de la sesión (ediciones y selección). No se ha escrito nada en el equipo de origen.",
+        )
+    payload["kind"] = payload.get("kind") or kind
+    return payload
 
 
 @app.get("/api/inventory")
@@ -230,10 +262,20 @@ def inventory(
     device_group: str | None = Query(default=None),
     rulebase: str = Query(default="rulebase"),
     template: str | None = Query(default=None),
+    discard_draft: bool = False,
+    reload: bool = False,
     pa_session: str | None = Cookie(default=None),
 ) -> dict[str, Any]:
     require_app(pa_session)
     session = require_device()
+    kept_notice = ""
+    if discard_draft:
+        runtime.draft.clear()
+    elif reload and runtime.draft.is_dirty():
+        kept_notice = (
+            "Se conservó el borrador local de la sesión. "
+            "Las ediciones y la selección de export no se han descartado."
+        )
     try:
         data = session.fetch_inventory(
             vsys=vsys,
@@ -244,8 +286,125 @@ def inventory(
         )
     except Exception as exc:  # noqa: BLE001
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    runtime.last_inventory = data
-    return data
+    context = data.get("context") or {}
+    presented = runtime.draft.present(
+        data,
+        kind=data.get("kind") or runtime.device_meta.get("kind") or "firewall",
+        vsys=context.get("vsys") or vsys,
+        location=context.get("location") or location,
+        device_group=context.get("device_group") or device_group,
+        rulebase=context.get("rulebase") or rulebase,
+        template=context.get("template") or template,
+        kept_notice=kept_notice,
+    )
+    runtime.last_inventory = presented
+    return presented
+
+
+def _inventory_scope(payload_kind: str | None, **fields: Any) -> str:
+    kind = payload_kind or runtime.device_meta.get("kind") or "firewall"
+    return object_scope_key(
+        kind=kind,
+        vsys=fields.get("vsys"),
+        location=fields.get("location") or "local",
+        device_group=fields.get("device_group"),
+        template=fields.get("template"),
+    )
+
+
+def _source_inventory(session, payload) -> dict[str, Any]:
+    return session.fetch_inventory(
+        vsys=payload.vsys,
+        location=payload.location,
+        device_group=payload.device_group,
+        rulebase=payload.rulebase,
+        template=payload.template,
+    )
+
+
+@app.post("/api/inventory/edit")
+def edit_inventory(payload: InventoryEditRequest, pa_session: str | None = Cookie(default=None)) -> dict[str, Any]:
+    require_app(pa_session)
+    session = require_device()
+    try:
+        source = _source_inventory(session, payload)
+        kind = source.get("kind") or runtime.device_meta.get("kind") or "firewall"
+        scope = _inventory_scope(kind, **payload.model_dump())
+        runtime.draft.record_edit(
+            scope,
+            source,
+            payload.model_dump(),
+            network_scope_key(kind=kind, template=payload.template or (source.get("context") or {}).get("template")),
+        )
+    except DraftError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return inventory(
+        vsys=payload.vsys,
+        location=payload.location,
+        device_group=payload.device_group,
+        rulebase=payload.rulebase,
+        template=payload.template,
+        discard_draft=False,
+        reload=False,
+        pa_session=pa_session,
+    )
+
+
+@app.post("/api/inventory/selection")
+def select_inventory(payload: InventorySelectionRequest, pa_session: str | None = Cookie(default=None)) -> dict[str, Any]:
+    require_app(pa_session)
+    session = require_device()
+    try:
+        source = _source_inventory(session, payload)
+        kind = source.get("kind") or runtime.device_meta.get("kind") or "firewall"
+        scope = _inventory_scope(kind, **payload.model_dump())
+        net_scope = network_scope_key(
+            kind=kind, template=payload.template or (source.get("context") or {}).get("template")
+        )
+        presented = runtime.draft.apply_edits(source, scope, net_scope)
+        runtime.draft.set_selection(
+            presented,
+            scope=scope,
+            rulebase=payload.rulebase,
+            ids=payload.ids,
+            section=payload.section,
+            selected=payload.selected,
+            network_scope=net_scope,
+        )
+    except DraftError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return inventory(
+        vsys=payload.vsys,
+        location=payload.location,
+        device_group=payload.device_group,
+        rulebase=payload.rulebase,
+        template=payload.template,
+        discard_draft=False,
+        reload=False,
+        pa_session=pa_session,
+    )
+
+
+@app.post("/api/inventory/draft/discard")
+def discard_inventory_draft(
+    payload: InventoryDraftDiscardRequest, pa_session: str | None = Cookie(default=None)
+) -> dict[str, Any]:
+    require_app(pa_session)
+    require_device()
+    runtime.draft.clear()
+    return inventory(
+        vsys=payload.vsys,
+        location=payload.location,
+        device_group=payload.device_group,
+        rulebase=payload.rulebase,
+        template=payload.template,
+        discard_draft=True,
+        pa_session=pa_session,
+    )
 
 
 @app.post("/api/changes/preview")
@@ -334,6 +493,7 @@ def apply_change(
         db.update_job(job_id, "failed", str(exc))
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     runtime.last_inventory = None
+    runtime.draft.clear()
     updated = db.update_job(job_id, "applied", result)
     return updated or job
 
@@ -357,6 +517,7 @@ def commit_change(
         db.update_job(job_id, "failed", str(exc))
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     runtime.last_inventory = None
+    runtime.draft.clear()
     updated = db.update_job(job_id, "committed", result)
     return updated or job
 

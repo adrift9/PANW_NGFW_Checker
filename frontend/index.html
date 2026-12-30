@@ -165,6 +165,7 @@
               <input id="inventory-search" placeholder="Nombre, IP, zona..." />
             </label>
             <button id="refresh-inventory" type="button">Leer del equipo</button>
+            <button id="discard-draft" class="secondary" type="button">Descartar borrador</button>
           </div>
           <div class="card export-bar">
             <label>
@@ -177,6 +178,7 @@
             <button id="export-set-btn" type="button">Exportar SET</button>
           </div>
           <div id="inventory-error" class="card error hidden" role="alert"></div>
+          <div id="draft-banner" class="banner-draft hidden" role="status"></div>
           <div id="system-box" class="card muted">Conecta un equipo o sube un fichero para ver el inventario.</div>
           <div id="export-panel" class="card hidden">
             <h3>Comandos SET para migración</h3>
@@ -188,72 +190,162 @@
             </div>
             <div id="export-warnings" class="stack"></div>
           </div>
-          <div class="grid two">
+          <div class="grid inventory-edit-grid">
             <div class="card">
-              <h3>Objetos de dirección</h3>
-              <div id="table-addresses"></div>
+              <div class="section-head">
+                <h3>Objetos de dirección</h3>
+                <div class="section-actions">
+                  <button class="secondary" type="button" data-section="addresses" data-selected="true">Seleccionar sección</button>
+                  <button class="secondary" type="button" data-section="addresses" data-selected="false">Quitar sección</button>
+                </div>
+              </div>
+              <div id="table-addresses" class="table-wrap"></div>
             </div>
             <div class="card">
-              <h3>Grupos y servicios</h3>
-              <div id="table-services"></div>
+              <div class="section-head">
+                <h3>Grupos y servicios</h3>
+                <div class="section-actions">
+                  <button class="secondary" type="button" data-section="groups-services" data-selected="true">Seleccionar sección</button>
+                  <button class="secondary" type="button" data-section="groups-services" data-selected="false">Quitar sección</button>
+                </div>
+              </div>
+              <div id="table-services" class="table-wrap"></div>
             </div>
           </div>
           <div class="card">
-            <h3>Políticas de seguridad</h3>
-            <div id="table-security"></div>
+            <div class="section-head">
+              <h3>Políticas de seguridad</h3>
+              <div class="section-actions">
+                <button class="secondary" type="button" data-section="security" data-selected="true">Seleccionar sección</button>
+                <button class="secondary" type="button" data-section="security" data-selected="false">Quitar sección</button>
+              </div>
+            </div>
+            <div id="table-security" class="table-wrap"></div>
           </div>
           <div class="card">
-            <h3>NAT</h3>
-            <div id="table-nat"></div>
+            <div class="section-head">
+              <h3>NAT</h3>
+              <div class="section-actions">
+                <button class="secondary" type="button" data-section="nat" data-selected="true">Seleccionar sección</button>
+                <button class="secondary" type="button" data-section="nat" data-selected="false">Quitar sección</button>
+              </div>
+            </div>
+            <div id="table-nat" class="table-wrap"></div>
           </div>
           <div class="card">
-            <h3>Zonas</h3>
+            <div class="section-head">
+              <h3>Zonas</h3>
+              <div class="section-actions">
+                <button class="secondary" type="button" data-section="zones" data-selected="true">Seleccionar sección</button>
+                <button class="secondary" type="button" data-section="zones" data-selected="false">Quitar sección</button>
+              </div>
+            </div>
             <div id="table-zones" class="table-wrap"></div>
           </div>
           <div class="card">
-            <h3>Interfaces</h3>
+            <div class="section-head">
+              <h3>Interfaces</h3>
+              <div class="section-actions">
+                <button class="secondary" type="button" data-section="interfaces" data-selected="true">Seleccionar sección</button>
+                <button class="secondary" type="button" data-section="interfaces" data-selected="false">Quitar sección</button>
+              </div>
+            </div>
             <div id="table-interfaces" class="table-wrap"></div>
           </div>
           <div class="grid two">
             <div class="card">
-              <h3>Virtual routers</h3>
+              <div class="section-head">
+                <h3>Virtual routers</h3>
+                <div class="section-actions">
+                  <button class="secondary" type="button" data-section="virtual-routers" data-selected="true">Seleccionar sección</button>
+                  <button class="secondary" type="button" data-section="virtual-routers" data-selected="false">Quitar sección</button>
+                </div>
+              </div>
               <div id="table-virtual-routers" class="table-wrap"></div>
             </div>
             <div class="card">
-              <h3>Rutas estáticas</h3>
+              <div class="section-head">
+                <h3>Rutas estáticas</h3>
+                <div class="section-actions">
+                  <button class="secondary" type="button" data-section="static-routes" data-selected="true">Seleccionar sección</button>
+                  <button class="secondary" type="button" data-section="static-routes" data-selected="false">Quitar sección</button>
+                </div>
+              </div>
               <div id="table-static-routes" class="table-wrap"></div>
             </div>
           </div>
           <div class="grid two">
             <div class="card">
-              <h3>BGP</h3>
+              <div class="section-head">
+                <h3>BGP</h3>
+                <div class="section-actions">
+                  <button class="secondary" type="button" data-section="bgp" data-selected="true">Seleccionar sección</button>
+                  <button class="secondary" type="button" data-section="bgp" data-selected="false">Quitar sección</button>
+                </div>
+              </div>
               <div id="table-bgp" class="table-wrap"></div>
             </div>
             <div class="card">
-              <h3>OSPF</h3>
+              <div class="section-head">
+                <h3>OSPF</h3>
+                <div class="section-actions">
+                  <button class="secondary" type="button" data-section="ospf" data-selected="true">Seleccionar sección</button>
+                  <button class="secondary" type="button" data-section="ospf" data-selected="false">Quitar sección</button>
+                </div>
+              </div>
               <div id="table-ospf" class="table-wrap"></div>
             </div>
           </div>
           <div class="card">
-            <h3>Túneles IPSec</h3>
+            <div class="section-head">
+              <h3>Túneles IPSec</h3>
+              <div class="section-actions">
+                <button class="secondary" type="button" data-section="ipsec" data-selected="true">Seleccionar sección</button>
+                <button class="secondary" type="button" data-section="ipsec" data-selected="false">Quitar sección</button>
+              </div>
+            </div>
             <div id="table-ipsec" class="table-wrap"></div>
           </div>
-          <div class="grid two">
+          <div class="grid inventory-edit-grid">
             <div class="card">
-              <h3>Gateways IKE</h3>
+              <div class="section-head">
+                <h3>Gateways IKE</h3>
+                <div class="section-actions">
+                  <button class="secondary" type="button" data-section="ike" data-selected="true">Seleccionar sección</button>
+                  <button class="secondary" type="button" data-section="ike" data-selected="false">Quitar sección</button>
+                </div>
+              </div>
               <div id="table-ike" class="table-wrap"></div>
             </div>
             <div class="card">
-              <h3>Interfaces de túnel</h3>
+              <div class="section-head">
+                <h3>Interfaces de túnel</h3>
+                <div class="section-actions">
+                  <button class="secondary" type="button" data-section="tunnel-ifaces" data-selected="true">Seleccionar sección</button>
+                  <button class="secondary" type="button" data-section="tunnel-ifaces" data-selected="false">Quitar sección</button>
+                </div>
+              </div>
               <div id="table-tunnel-ifaces" class="table-wrap"></div>
             </div>
           </div>
           <div class="card">
-            <h3>Perfiles de red</h3>
+            <div class="section-head">
+              <h3>Perfiles de red</h3>
+              <div class="section-actions">
+                <button class="secondary" type="button" data-section="profiles" data-selected="true">Seleccionar sección</button>
+                <button class="secondary" type="button" data-section="profiles" data-selected="false">Quitar sección</button>
+              </div>
+            </div>
             <div id="table-profiles" class="table-wrap"></div>
           </div>
           <div class="card">
-            <h3>SD-WAN</h3>
+            <div class="section-head">
+              <h3>SD-WAN</h3>
+              <div class="section-actions">
+                <button class="secondary" type="button" data-section="sdwan" data-selected="true">Seleccionar sección</button>
+                <button class="secondary" type="button" data-section="sdwan" data-selected="false">Quitar sección</button>
+              </div>
+            </div>
             <div id="table-sdwan" class="table-wrap"></div>
           </div>
         </section>

@@ -75,3 +75,30 @@ class ConfirmRequest(BaseModel):
 
 class LoginRequest(BaseModel):
     password: str = ""
+
+
+class InventoryContext(BaseModel):
+    vsys: str | None = None
+    location: LocationKind = "local"
+    device_group: str | None = None
+    rulebase: RulebaseKind = "rulebase"
+    template: str | None = None
+
+
+class InventoryEditRequest(InventoryContext):
+    kind: Literal["zone", "interface", "address", "address-group", "service", "service-group"]
+    name: str = Field(min_length=1, max_length=63)
+    new_name: str | None = Field(default=None, max_length=63)
+    value: str | None = Field(default=None, max_length=255)
+    members: list[str] | None = None
+    interfaces: list[str] | None = None
+
+
+class InventorySelectionRequest(InventoryContext):
+    ids: list[str] | None = None
+    section: str | None = None
+    selected: bool = True
+
+
+class InventoryDraftDiscardRequest(InventoryContext):
+    pass

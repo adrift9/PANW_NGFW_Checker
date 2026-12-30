@@ -8,6 +8,7 @@ Herramienta web para conectarse por SSH a firewalls PAN-OS y a Panorama, leer ob
 - Dos formas de cargar la configuración: sesión SSH o subida de un fichero (XML o comandos `set`).
 - Lee inventario: direcciones, grupos, servicios, reglas de seguridad y NAT.
 - También lee la red: zonas, interfaces, virtual routers, IPSec, perfiles de red y SD-WAN.
+- Permite un borrador local de sesión: editar nombres, IDs y algunos valores, y elegir qué entra en el export SET.
 - Exporta la configuración cargada a comandos `set` para aplicarla en otro equipo.
 - En Panorama trabaja sobre `shared` o un device-group, con `pre-rulebase` o `post-rulebase`, y elige un template para la red.
 - Genera comandos `set` / `delete`.
@@ -129,9 +130,30 @@ Por SSH se importa la running-config completa. En un firewall eso incluye `netwo
 
 Si la autenticación IKE usa clave precompartida, el inventario guarda solo el tipo `pre-shared-key`. No se recogen claves, passwords, claves privadas, contenido de certificados, comunidades SNMP ni hashes.
 
+## Borrador, edición y selección de export
+
+El inventario se puede ajustar en un **borrador local de la sesión**. Esos cambios no se escriben en el firewall, en Panorama ni en el fichero original. Tampoco disparan aplicar, commit ni push. En modo fichero el original no se persiste ni se reescribe.
+
+En las tablas de **Inventario** puedes:
+
+- Renombrar zonas, objetos de dirección, grupos de direcciones, servicios y grupos de servicios.
+- Cambiar el identificador de una interfaz (por ejemplo `ethernet1/1` a `ethernet1/2`).
+- Editar la IP o el valor de un objeto de dirección, los miembros de un grupo y las interfaces de una zona.
+- Guardar cada cambio con **Guardar**. Los elementos tocados se marcan como **Modificado**.
+
+Al renombrar, el borrador actualiza las referencias: zonas en reglas y NAT; interfaces en zonas, virtual routers, rutas, NAT, IKE, IPSec, SD-WAN y subinterfaces; direcciones y grupos en miembros, reglas y NAT; servicios y grupos de servicios en miembros, reglas y NAT. Si el nombre nuevo ya existe, el cambio se rechaza con un mensaje en español.
+
+Cada tabla tiene casillas para incluir o dejar fuera del SET: direcciones, grupos y servicios, reglas de seguridad, NAT, zonas, interfaces, virtual routers, rutas, BGP, OSPF, túneles IPSec, gateways IKE, interfaces de túnel, perfiles y SD-WAN. **Seleccionar sección** y **Quitar sección** marcan o desmarcan toda la tabla. Por defecto todo lo reconocido está seleccionado, así que el export no cambia hasta que desmarcas algo.
+
+**Exportar SET** usa el inventario ya editado y solo los elementos seleccionados. Si una regla o un grupo seleccionado referencia un objeto desmarcado, el export no inventa ese objeto: deja la referencia y muestra un aviso en la respuesta y en la interfaz.
+
+**Leer del equipo** o volver a cargar el inventario no borra el borrador en silencio. Si hay cambios, se pide confirmación para descartarlo; si cancelas, se conserva y se indica en el aviso del inventario. **Descartar borrador** vuelve al inventario original.
+
+Los secretos siguen fuera del inventario y del export.
+
 ## Exportar SET para migrar
 
-En **Inventario**, **Exportar SET** genera los comandos de la configuración cargada (sesión SSH o fichero). Puedes elegir:
+En **Inventario**, **Exportar SET** genera los comandos de la configuración cargada (sesión SSH o fichero), aplicando el borrador local y la selección. Puedes elegir:
 
 - **Contexto actual**: el vsys, o en Panorama el `shared` o device-group seleccionado, más la red del template elegido.
 - **Configuración completa**: en un firewall, todos los vsys; en Panorama, `shared`, todos los device-groups y el template seleccionado.
@@ -154,7 +176,7 @@ Orden de aplicación:
 
 Los prefijos son los mismos que usa el generador de CLI: `vsys vsysX` solo en firewalls multi-vsys, `shared` o `device-group X` en Panorama, y `template X config ...` para la red de Panorama.
 
-Por SSH y con un fichero el export se regenera a partir de la configuración importada (running-config o fichero). Los secretos no se incluyen. La running-config leída por SSH se procesa en memoria y no se escribe en disco ni en los logs.
+Por SSH y con un fichero el export se regenera a partir de la configuración importada (running-config o fichero) y del borrador local si lo hay. Los secretos no se incluyen. La running-config leída por SSH se procesa en memoria y no se escribe en disco ni en los logs.
 
 ### Aplicar el export en otro firewall
 
@@ -172,3 +194,5 @@ No pegues el export en un equipo de producción sin revisar interfaces, rutas y 
 - HA
 - Cambios masivos a muchos firewalls a la vez
 - Commit automático sin confirmación
+- Escribir el borrador de inventario en el equipo de origen o en el fichero cargado
+- Editar en el borrador campos distintos de los nombres, IDs de interfaz, IP o valor de dirección, miembros de grupo e interfaces de zona
