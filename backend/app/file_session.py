@@ -220,15 +220,21 @@ class FileConfigSession:
                 )
                 include_network = False
         commands, warnings = merge_exports(parts)
-        warnings.insert(
-            0,
-            "Modo fichero: el export se regenera a partir del inventario parseado. Los secretos no se incluyen.",
-        )
+        if self.source == "file":
+            warnings.insert(
+                0,
+                "Modo fichero: el export se regenera a partir del inventario parseado. Los secretos no se incluyen.",
+            )
+        else:
+            warnings.insert(
+                0,
+                "El export se regenera a partir de la running-config importada. Los secretos no se incluyen.",
+            )
         return build_export_payload(
             commands=commands,
             warnings=warnings,
             scope=scope,
-            source="file",
+            source=self.source,
             method="inventory",
             kind=self.kind,
             system=self.config.system,

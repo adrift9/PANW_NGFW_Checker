@@ -156,7 +156,8 @@ def test_ssh_mock_export_strips_psk_and_keeps_order():
     commands = exported["commands"]
     _assert_order(commands)
     _assert_no_secrets(exported)
-    assert exported["method"] == "show"
+    assert exported["method"] == "inventory"
+    assert exported["source"] == "ssh"
     assert any(command.startswith("# PENDIENTE:") and "GW-HQ" in command for command in commands)
     assert any("Allow-DNS" in command for command in commands)
     assert any("Outbound-NAT" in command for command in commands)
