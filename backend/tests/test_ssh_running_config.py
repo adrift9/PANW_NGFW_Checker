@@ -731,7 +731,10 @@ def test_inventory_refresh_failure_returns_error(client, monkeypatch):
         raise RuntimeError("No se pudo leer la running-config del equipo.")
 
     monkeypatch.setattr(MockPanosSession, "read_running_config", boom)
-    failed = client.get("/api/inventory")
+    cached = client.get("/api/inventory")
+    assert cached.status_code == 200
+    assert "WEB-01" in cached.json()["addresses"]
+    failed = client.get("/api/inventory?reload=true")
     assert failed.status_code == 400
     assert "running-config" in failed.json()["detail"]
 
@@ -757,6 +760,139 @@ def test_inventory_follows_running_config_after_commit(client):
     after = client.get("/api/inventory").json()
     assert "WEB-99" in after["addresses"]
     assert PSK not in repr(after)
+
+
+def test_discard_draft_reload_rereads_running_config(client, monkeypatch):
+    reads = {"n": 0}
+    original = MockPanosSession.read_running_config
+
+    def counted(self):
+        reads["n"] += 1
+        return original(self)
+
+    monkeypatch.setattr(MockPanosSession, "read_running_config", counted)
+    connected = client.post("/api/session/connect", json={"host": "fw-lab", "username": "admin", "password": "x"})
+    assert connected.status_code == 200
+    after_connect = reads["n"]
+    assert after_connect >= 1
+
+    renamed = client.post(
+        "/api/inventory/edit",
+        json={"kind": "zone", "name": "trust", "new_name": "trust-lan", "location": "local", "rulebase": "rulebase"},
+    )
+    assert renamed.status_code == 200
+    assert "trust-lan" in renamed.json()["zone_details"]
+    assert reads["n"] == after_connect
+    assert client.get("/api/inventory").json()["zone_details"]["trust-lan"]
+    assert reads["n"] == after_connect
+
+    discarded = client.get("/api/inventory?discard_draft=true")
+    assert discarded.status_code == 200
+    assert "trust" in discarded.json()["zone_details"]
+    assert "trust-lan" not in discarded.json()["zone_details"]
+    assert reads["n"] == after_connect
+
+    client.post(
+        "/api/inventory/edit",
+        json={"kind": "zone", "name": "trust", "new_name": "trust-lan", "location": "local", "rulebase": "rulebase"},
+    )
+    reread = client.get("/api/inventory?discard_draft=true&reload=true")
+    assert reread.status_code == 200
+    body = reread.json()
+    assert "trust" in body["zone_details"]
+    assert "trust-lan" not in body["zone_details"]
+    assert body["draft"]["dirty"] is False
+    assert reads["n"] == after_connect + 1
+
+
+def test_apply_commit_push_discard_inventory_draft(client):
+    client.post("/api/session/connect", json={"host": "fw-lab", "username": "admin", "password": "x"})
+    renamed = client.post(
+        "/api/inventory/edit",
+        json={"kind": "zone", "name": "trust", "new_name": "trust-lan", "location": "local", "rulebase": "rulebase"},
+    )
+    assert "trust-lan" in renamed.json()["zone_details"]
+    assert "zone trust-lan" in client.get("/api/export/set?scope=context").json()["text"]
+
+    preview = client.post(
+        "/api/changes/preview",
+        json={
+            "action": "create",
+            "object_kind": "address",
+            "name": "WEB-99",
+            "context": {"device_kind": "firewall", "location": "local", "rulebase": "rulebase"},
+            "payload": {"type": "ip-netmask", "value": "10.10.10.99/32"},
+        },
+    )
+    job_id = preview.json()["id"]
+    applied = client.post(f"/api/changes/{job_id}/apply", json={"confirm": True})
+    assert applied.status_code == 200
+
+    after_apply = client.get("/api/inventory").json()
+    assert "trust" in after_apply["zone_details"]
+    assert "trust-lan" not in after_apply["zone_details"]
+    assert after_apply["draft"]["dirty"] is False
+    assert "WEB-99" not in after_apply["addresses"]
+    export_after_apply = client.get("/api/export/set?scope=context").json()["text"]
+    assert "zone trust-lan" not in export_after_apply
+    assert "zone trust " in export_after_apply or "zone trust\n" in export_after_apply or "set zone trust" in export_after_apply
+
+    committed = client.post(f"/api/changes/{job_id}/commit", json={"confirm": True})
+    assert committed.status_code == 200
+    after_commit = client.get("/api/inventory").json()
+    assert "trust" in after_commit["zone_details"]
+    assert "WEB-99" in after_commit["addresses"]
+    assert after_commit["draft"]["dirty"] is False
+
+    client.post("/api/session/disconnect")
+    connected = client.post(
+        "/api/session/connect",
+        json={"host": "panorama-lab", "username": "admin", "password": "x", "kind": "panorama"},
+    )
+    assert connected.status_code == 200
+    preview = client.post(
+        "/api/changes/preview",
+        json={
+            "action": "create",
+            "object_kind": "address",
+            "name": "APP-02",
+            "context": {
+                "device_kind": "panorama",
+                "location": "device-group",
+                "device_group": "Branch",
+                "rulebase": "pre-rulebase",
+            },
+            "payload": {"type": "ip-netmask", "value": "10.20.20.21/32"},
+        },
+    )
+    job_id = preview.json()["id"]
+    client.post(f"/api/changes/{job_id}/apply", json={"confirm": True})
+    client.post(f"/api/changes/{job_id}/commit", json={"confirm": True})
+    client.post(
+        "/api/inventory/edit",
+        json={
+            "kind": "address",
+            "name": "APP-01",
+            "new_name": "APP-RENAMED",
+            "location": "device-group",
+            "device_group": "Branch",
+            "rulebase": "pre-rulebase",
+        },
+    )
+    assert "APP-RENAMED" in client.get(
+        "/api/inventory?location=device-group&device_group=Branch&rulebase=pre-rulebase"
+    ).json()["addresses"]
+    pushed = client.post(
+        f"/api/changes/{job_id}/push",
+        json={"confirm": True, "device_group": "Branch"},
+    )
+    assert pushed.status_code == 200
+    after_push = client.get(
+        "/api/inventory?location=device-group&device_group=Branch&rulebase=pre-rulebase"
+    ).json()
+    assert "APP-01" in after_push["addresses"]
+    assert "APP-RENAMED" not in after_push["addresses"]
+    assert after_push["draft"]["dirty"] is False
 
 
 def test_live_session_reads_show_config_running_xml():
@@ -798,9 +934,14 @@ def test_live_session_reads_show_config_running_xml():
     session.refresh_running_config()
     inventory = session.fetch_inventory()
     assert "show config running" in fake.commands
+    assert fake.commands.count("show config running") == 1
     assert "WEB-01" in inventory["addresses"]
     assert inventory["config_source"] == "running-config"
     assert PSK not in repr(inventory)
+    session.fetch_inventory()
+    assert fake.commands.count("show config running") == 1
+    session.fetch_inventory(reload=True)
+    assert fake.commands.count("show config running") == 2
 
 
 def test_live_session_imports_brace_running_config_even_if_xml_format_is_ignored():

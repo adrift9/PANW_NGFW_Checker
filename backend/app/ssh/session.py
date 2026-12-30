@@ -22,6 +22,7 @@ class PanosSession(Protocol):
         device_group: str | None = None,
         rulebase: str = "rulebase",
         template: str | None = None,
+        reload: bool = False,
     ) -> dict[str, Any]:
         ...
 

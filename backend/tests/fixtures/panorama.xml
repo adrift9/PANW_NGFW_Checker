@@ -39,6 +39,12 @@
                 <application><member>ssl</member></application><service><member>application-default</member></service>
                 <action>allow</action>
               </entry>
+              <entry name="Allow-NTP">
+                <from><member>trust</member></from><to><member>untrust</member></to>
+                <source><member>any</member></source><destination><member>NTP-CORP</member></destination>
+                <application><member>ntp</member></application><service><member>SVC-NTP</member></service>
+                <action>allow</action>
+              </entry>
             </rules></security>
             <nat><rules>
               <entry name="NAT-Sucursal">

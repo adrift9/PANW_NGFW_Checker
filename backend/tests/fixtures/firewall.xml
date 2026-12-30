@@ -80,6 +80,7 @@
                       <entry name="PEER-HQ">
                         <peer-address><ip>198.51.100.1</ip></peer-address>
                         <peer-as>65001</peer-as>
+                        <local-address><interface>ethernet1/1</interface></local-address>
                       </entry>
                     </peer>
                   </entry>

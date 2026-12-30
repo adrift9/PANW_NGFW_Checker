@@ -440,8 +440,9 @@ class RunningConfigImportMixin:
         device_group: str | None = None,
         rulebase: str = "rulebase",
         template: str | None = None,
+        reload: bool = False,
     ) -> dict[str, Any]:
-        imported = self.refresh_running_config()
+        imported = self.refresh_running_config() if reload else self._require_imported()
         data = imported.fetch_inventory(
             vsys=vsys,
             location=location,
@@ -467,7 +468,7 @@ class RunningConfigImportMixin:
         template: str | None = None,
         prepare=None,
     ) -> dict[str, Any]:
-        imported = self.refresh_running_config()
+        imported = self._require_imported()
         payload = imported.export_set(
             scope=scope,
             vsys=vsys,

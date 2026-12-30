@@ -283,6 +283,7 @@ def inventory(
             device_group=device_group,
             rulebase=rulebase,
             template=template,
+            reload=reload,
         )
     except Exception as exc:  # noqa: BLE001
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -403,6 +404,36 @@ def discard_inventory_draft(
         rulebase=payload.rulebase,
         template=payload.template,
         discard_draft=True,
+        pa_session=pa_session,
+    )
+
+
+@app.post("/api/inventory/draft/undo")
+def undo_inventory_draft(
+    payload: InventoryDraftDiscardRequest, pa_session: str | None = Cookie(default=None)
+) -> dict[str, Any]:
+    require_app(pa_session)
+    session = require_device()
+    try:
+        source = _source_inventory(session, payload)
+        kind = source.get("kind") or runtime.device_meta.get("kind") or "firewall"
+        scope = _inventory_scope(kind, **payload.model_dump())
+        net_scope = network_scope_key(
+            kind=kind, template=payload.template or (source.get("context") or {}).get("template")
+        )
+        runtime.draft.undo_last(source, scope, net_scope)
+    except DraftError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return inventory(
+        vsys=payload.vsys,
+        location=payload.location,
+        device_group=payload.device_group,
+        rulebase=payload.rulebase,
+        template=payload.template,
+        discard_draft=False,
+        reload=False,
         pa_session=pa_session,
     )
 
@@ -545,6 +576,8 @@ def push_change(
     except Exception as exc:  # noqa: BLE001
         db.update_job(job_id, "failed", str(exc))
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    runtime.last_inventory = None
+    runtime.draft.clear()
     updated = db.update_job(job_id, "pushed", result)
     return updated or job
 

@@ -40,6 +40,7 @@ set network virtual-router default protocol bgp router-id 10.255.0.1
 set network virtual-router default protocol bgp local-as 65000
 set network virtual-router default protocol bgp peer-group IBGP peer PEER-HQ peer-address ip 198.51.100.1
 set network virtual-router default protocol bgp peer-group IBGP peer PEER-HQ peer-as 65001
+set network virtual-router default protocol bgp peer-group IBGP peer PEER-HQ local-address interface ethernet1/1
 set network virtual-router default protocol ospf router-id 10.255.0.1
 set network virtual-router default protocol ospf area 0.0.0.0 interface ethernet1/2
 set network ike crypto-profiles ike-crypto-profiles IKE-AES encryption aes-256-cbc

@@ -90,7 +90,7 @@ main { padding: 1.4rem 1.6rem 2rem; }
   display: grid;
   gap: 0.8rem;
 }
-.toolbar { grid-template-columns: 200px 160px 180px 1fr auto auto; align-items: end; }
+.toolbar { grid-template-columns: 200px 160px 180px 1fr auto auto auto; align-items: end; }
 .table-wrap { overflow-x: auto; }
 .grow { min-width: 0; }
 label { display: grid; gap: 0.35rem; color: var(--muted); font-size: 0.92rem; }
@@ -170,6 +170,9 @@ pre {
 }
 tr.excluded { opacity: 0.55; }
 tr.modified { background: rgba(224, 177, 74, 0.08); }
+.updated-pill { background: #1b2a24; color: #c9f3e1; }
+#export-panel.stale #export-preview { opacity: 0.45; }
+#export-panel.stale .export-actions button { opacity: 0.45; pointer-events: none; }
 .save-edit { padding: 0.35rem 0.6rem; }
 .export-bar { grid-template-columns: minmax(220px, 280px) auto; align-items: end; }
 .export-actions { display: flex; gap: 0.6rem; flex-wrap: wrap; }
