@@ -36,15 +36,65 @@ docker compose up --build
 
 El contenedor tiene que poder alcanzar el puerto SSH de management del firewall o de Panorama. En Docker Desktop para Windows eso suele funcionar si el host ya llega a esa IP.
 
+`docker compose` lee `.env` para interpolar variables. Ese fichero no está en el repositorio (está en `.gitignore`). Si no existe `.env`, Compose usa los mismos valores que `.env.example` y que la app: `MOCK_SSH=false`, `APP_PASSWORD` vacío, `APP_PORT=8080`, `MAX_CONFIG_UPLOAD_MB=20`, `DATABASE_PATH=/data/paloalto.db`, `SESSION_TTL_SECONDS=28800`.
+
+## Despliegue en Portainer (stack desde Git)
+
+Este repositorio es Git **SHA-1**, así que Portainer puede clonarlo. No hace falta un `.env` en el repo: las variables se definen en el stack.
+
+1. En Portainer: **Stacks → Add stack**.
+2. Nombre, por ejemplo `paloalto-console`.
+3. **Build method**: *Repository* (repositorio Git).
+4. **Repository URL**: `https://github.com/adrift9/PANW_NGFW_Checker.git`
+5. **Repository reference**: `refs/heads/main` (si el cambio de Compose aún no está en `main`, usa la rama del pull request, por ejemplo `refs/heads/cursor/portainer-compose-569d`).
+6. **Compose path**: `docker-compose.yml`
+7. El repositorio es público: no hace falta autenticación.
+8. En **Environment variables** del stack puedes definir:
+
+| Variable | Valor por defecto (si no la pones) |
+| --- | --- |
+| `MOCK_SSH` | `false` (SSH real). Pon `true` solo para demo sin equipo; el simulador parece una conexión real. |
+| `APP_PASSWORD` | vacío = sin login; o una clave para proteger la UI |
+| `APP_PORT` | `8080` |
+| `DATABASE_PATH` | `/data/paloalto.db` |
+| `MAX_CONFIG_UPLOAD_MB` | `20` |
+| `SESSION_TTL_SECONDS` | `28800` (8 horas) |
+
+9. **Deploy the stack**. Portainer clona el Git y construye la imagen (`build: .`).
+10. Abre `http://<host>:8080` (o el puerto que hayas puesto en `APP_PORT`).
+
+Para actualizar tras un `git push`: en el stack, **Pull and redeploy** (o un webhook de Git si lo tienes configurado).
+
+No pegues solo el YAML en el editor web: el `build: .` necesita el `Dockerfile`, `backend/` y `frontend/` del clone.
+
+## Actualizar el clon local (Windows)
+
+Git no puede hacer fetch entre un clon **SHA-256** y un remoto **SHA-1**. El repo original pasó a `https://github.com/adrift9/PANW_NGFW_Checker-sha256`. **No uses `git remote set-url`** en el clon antiguo: hay que clonar de nuevo.
+
+```powershell
+cd D:\ruta\del\padre
+if (Test-Path PANW_NGFW_Checker\.env) { copy PANW_NGFW_Checker\.env $env:TEMP\panw-ngfw.env }
+Rename-Item PANW_NGFW_Checker PANW_NGFW_Checker-sha256-old
+git clone https://github.com/adrift9/PANW_NGFW_Checker.git
+if (Test-Path $env:TEMP\panw-ngfw.env) { copy $env:TEMP\panw-ngfw.env PANW_NGFW_Checker\.env }
+cd PANW_NGFW_Checker
+git rev-parse --show-object-format
+```
+
+Debe decir `sha1`. Luego, como antes: `docker compose up --build`.
+
+Si **ya** clonaste este repositorio SHA-1 (no el original), basta `git pull` en esa carpeta. El clon antiguo SHA-256 no se reutiliza.
+
 ## Variables
 
 | Variable | Uso |
 | --- | --- |
-| `APP_PASSWORD` | Si tiene valor, la UI pide login. Vacío = sin login, solo laboratorio. |
-| `MOCK_SSH` | `true` simula un firewall y un Panorama en memoria. No contacta ningún equipo real. |
-| `DATABASE_PATH` | SQLite de perfiles e historial. |
+| `APP_PASSWORD` | Si tiene valor, la UI pide login. Vacío = sin login, solo laboratorio. Por defecto vacío. |
+| `MOCK_SSH` | `true` simula un firewall y un Panorama en memoria. Por defecto `false` (SSH real). El modo simulado parece una conexión real; no lo actives sin querer. |
+| `DATABASE_PATH` | SQLite de perfiles e historial. En el contenedor, por defecto `/data/paloalto.db`. |
 | `APP_PORT` | Puerto publicado, por defecto `8080`. |
 | `MAX_CONFIG_UPLOAD_MB` | Tamaño máximo del fichero de configuración, por defecto `20` MB. |
+| `SESSION_TTL_SECONDS` | Caducidad de la sesión de la UI, por defecto `28800` (8 horas). |
 
 Para una demo sin equipo real:
 

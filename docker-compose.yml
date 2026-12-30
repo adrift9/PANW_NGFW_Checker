@@ -1,13 +1,19 @@
+# Variables: fichero .env (Docker Desktop) o variables del stack (Portainer).
+# Sin .env, los valores coinciden con .env.example y con los defaults de la app.
+# MOCK_SSH=false: el modo simulado parece una conexión real; hay que pedirlo explícito.
 services:
   paloalto-console:
     build: .
     container_name: paloalto-console
     ports:
       - "${APP_PORT:-8080}:8080"
-    env_file:
-      - .env
     environment:
-      DATABASE_PATH: /data/paloalto.db
+      APP_PASSWORD: ${APP_PASSWORD:-}
+      MOCK_SSH: "${MOCK_SSH:-false}"
+      DATABASE_PATH: ${DATABASE_PATH:-/data/paloalto.db}
+      APP_PORT: ${APP_PORT:-8080}
+      MAX_CONFIG_UPLOAD_MB: ${MAX_CONFIG_UPLOAD_MB:-20}
+      SESSION_TTL_SECONDS: ${SESSION_TTL_SECONDS:-28800}
     volumes:
       - paloalto-data:/data
     restart: unless-stopped
